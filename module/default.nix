@@ -310,6 +310,8 @@ let
       window = "${vpn-zone-window}/bin/vpn-zone-window";
       # Host-side capture only. No desktop clipboard writes or sandbox grants.
       grim = "${pkgs.grim}/bin/grim";
+      # Explicit user screenshots into the real home's shared desktop selection.
+      wl-copy = "${pkgs.wl-clipboard}/bin/wl-copy";
       # Host-side encoding of the proxy's root-surface frames, never desktop capture.
       ffmpeg = "${pkgs.ffmpeg}/bin/ffmpeg";
       gst-launch = "${lib.getBin pkgs.gst_all_1.gstreamer}/bin/gst-launch-1.0";

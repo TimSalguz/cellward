@@ -116,6 +116,8 @@ pub mod clip;
 pub mod clipboard_client;
 #[path = "../../shared/clipboard_endpoint.rs"]
 pub mod clipboard_endpoint;
+#[path = "../../shared/clipboard_scope.rs"]
+pub mod clipboard_scope;
 pub mod completion;
 pub mod config;
 pub mod connect;

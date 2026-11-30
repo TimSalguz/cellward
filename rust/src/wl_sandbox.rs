@@ -520,6 +520,12 @@ impl Args {
         })
     }
 
+    pub(crate) fn shares_host_clipboard(&self) -> bool {
+        !self.automation
+            && crate::clipboard_scope::canonical_history(&self.clip_history)
+                == crate::clipboard_scope::HOST
+    }
+
     fn proxy_required(&self) -> bool {
         self.require_proxy || self.clipboard_scope.is_some()
     }
@@ -912,7 +918,7 @@ pub fn run(args: Args) -> u8 {
         // the restricted sockets' directory is the instance's.
         let clipboard_scope = match &args.clipboard_scope {
             Some(scope) => Some(scope.clone()),
-            None if args.zone == NO_ZONE && args.proxy => {
+            None if args.zone == NO_ZONE && args.proxy && !args.shares_host_clipboard() => {
                 let pid = std::process::id() as i32;
                 sys::process_stamp(pid)
                     .map(|stamp| (unconfined_clipboard_scope_id(pid), pid, stamp))
@@ -1222,6 +1228,22 @@ mod tests {
             "firefox",
         ]))
         .is_err());
+    }
+
+    #[test]
+    fn only_isolated_or_automated_launches_keep_a_private_clipboard() {
+        for args in [
+            vec!["firefox", "--", "firefox"],
+            vec!["--clip-history", "host", "firefox", "--", "firefox"],
+        ] {
+            assert!(Args::parse(&argv(&args)).unwrap().shares_host_clipboard());
+        }
+        for args in [
+            vec!["--automation", "firefox", "--", "firefox"],
+            vec!["--clip-history", "work", "firefox", "--", "firefox"],
+        ] {
+            assert!(!Args::parse(&argv(&args)).unwrap().shares_host_clipboard());
+        }
     }
 
     #[test]

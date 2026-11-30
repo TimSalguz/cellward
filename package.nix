@@ -31,6 +31,7 @@ rustPlatform.buildRustPackage {
       ./shared/json.rs
       ./shared/type_input.rs
       ./shared/clipboard_client.rs
+      ./shared/clipboard_scope.rs
       ./shared/clipboard_endpoint.rs
     ];
   };

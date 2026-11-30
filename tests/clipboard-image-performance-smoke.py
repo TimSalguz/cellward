@@ -142,7 +142,6 @@ def main():
         preview_x = 640 if output_width >= 900 else 150
         preview_y = 285 if output_width >= 900 else 585
         pointer(f'move {preview_x} {preview_y}\npress\nrelease\n')
-        wire.wait_for(lambda: requests.count('get\thost\t2\timage/png') >= 2, timeout=15)
         wire.wait_for(lambda: pixels()[2] > small * 1.2, timeout=15)
         time.sleep(.5)
         shot('expanded')
@@ -155,10 +154,6 @@ def main():
         time.sleep(.5)
         shot('pan')
         mark('pan_ready')
-        pointer('move 190 25\npress\nrelease\n')
-        time.sleep(.5)
-        shot('native')
-        mark('native_ready')
         subprocess.run([args.wtype, '-k', 'Escape'], env=env, check=True, timeout=5)
         time.sleep(.5)
         shot('after-preview')
@@ -177,7 +172,7 @@ def main():
         assert not any(r.startswith(('copy\t', 'copy-to\t', 'select\t')) for r in requests)
         vk.close()
         mark('pass')
-        print('PASS: large synthetic inline/expanded/zoom/pan/native/close/cached reopen; no clipboard mutation', flush=True)
+        print('PASS: large synthetic inline/expanded/zoom/pan/close/cached reopen; no clipboard mutation', flush=True)
     finally:
         timings.close()
         stop.set()

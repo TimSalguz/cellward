@@ -1,6 +1,6 @@
 # The clipboard by container
 
-A program reads its own running container's CLIPBOARD and PRIMARY. Ordinary
+An isolated program reads its own running container's CLIPBOARD and PRIMARY. Ordinary
 copies stay in memory in that instance's private broker scope. They are not
 published to the desktop clipboard and cannot be observed by host clipboard
 managers such as CopyQ. Another launch in the same instance shares those
@@ -9,13 +9,11 @@ its selections; stopping its holder clears both.
 
 ## Paste between private containers
 
-Pasting within one container does not ask for confirmation. The built-in real
-home also counts as one container across its different network zones. A paste
-there automatically imports the latest real-home copy into the destination
-holder and replays the shortcut, without a preview or an extra secret prompt.
-Holder lifetimes remain separate; stopping one does not erase a snapshot already
-pasted into another. This equivalence uses authenticated real-home scope ids,
-never equal history labels. Separate containers still require the preview below.
+Pasting within one container does not ask for confirmation. The desktop, main DE,
+unconfined launches and the built-in real home across all networks share the
+compositor's active selection and one history. A copy is immediately available
+to all of them, without transfer, preview or a secret prompt. Separate containers
+and automation retain private selections and use the confirmation below.
 
 Copy normally in the source, focus the destination and press Ctrl+V (or
 Ctrl+Shift+V / Shift+Insert). If the latest private copy belongs to another
@@ -49,11 +47,11 @@ true` in Nix. Local reads and pastes within that instance still work; an explici
 user paste into it is unchanged.
 
 This shortcut handles running private instances. An unconfined launch through the
-updated launcher gets a `main:u<PID>` scope without filesystem or network
-sandboxing. Its canonical history is the real home, so current `main:*` clips are
-available to it. Applications started outside Cellward keep the ordinary desktop
-clipboard; Noctalia's clipboard is not merged or rebroadcast. Existing proxies
-must be restarted through the updated launcher to gain this behaviour.
+updated launcher shares the desktop's active selection without a `main:u<PID>`
+scope and without filesystem or network sandboxing. Applications started outside
+Cellward use the same ordinary desktop clipboard; Noctalia's clipboard is not
+merged or rebroadcast. Existing proxies must be restarted through the updated
+launcher to gain this behaviour.
 
 The manager's **Copy to** selector explicitly chooses a running instance or
 the shared host clipboard. Changing history tabs does not transfer anything.
@@ -77,7 +75,7 @@ clipboard is never enabled as a fallback. A private launch requires its proxy.
 **Upgrade:** already-running programs retain their old proxies. Restart them
 through the updated launcher to get private active selections. History paste
 refuses an unverified isolated target rather than exporting to the host.
-Unconfined programs launched through Cellward join the real-home scope; programs
+Unconfined programs launched through Cellward share the desktop selection; programs
 started outside it continue to use the desktop clipboard.
 
 The history tray icon exposes a standard D-Bus menu on right click with an
@@ -116,33 +114,23 @@ back silently to the host. The unavailable action remains visible with readable
 disabled colors. Wide windows put a compact entry list beside full selected text
 or a large image; narrow windows stack the list and details. Buffer tabs wrap,
 and search stays attached to the feed. Long text wraps and its bounded preview
-remains Unicode-safe. Every entry's destination picker can override the default
-without silently using a stopped target. The current entry retains one decoded
-source buffer and window-sized fit levels; full RGBA pixels are allocated only
-for actual-size inspection, not for fit. Reopening or changing levels fetches
-and decodes nothing again. Opaque fit/native images use direct nearest blits of
-only visible pixels instead of a full transformed offscreen image each frame.
-Background replies from an old search or history are ignored. Confirmation,
-password editing and image inspection pause entry refresh until they are closed.
+remains Unicode-safe. Every entry opens its own destination picker and never
+silently uses a stopped target. The current entry retains one decoded source
+buffer and window-sized fit levels. Reopening or changing levels fetches and
+decodes nothing again. Opaque fit images use direct nearest blits of only visible
+pixels instead of a full transformed offscreen image each frame. Background
+replies from an old search or history are ignored. Confirmation, password editing
+and image inspection pause entry refresh until they are closed.
 
-Click a PNG thumbnail to inspect the original pixels across the window. The
-viewer supports zoom with the wheel, drag to pan, fit/actual size and maximizing
-the resizable window. Escape returns to the same history instead of closing it.
-Actual-size RGBA pixels are created only on an explicit native request,
-off-thread and under the existing PNG size/allocation limits. Other image types
-remain copyable but currently have no large preview. Secret shelves never reveal
+Click a PNG thumbnail to inspect the fitted image across the window. The viewer
+supports wheel zoom around the pointer and drag to pan; there is no separate
+actual-size mode. The maximize action changes to Restore window from the actual
+window state. Escape returns to the same history, while a compositor close request
+closes the manager immediately. Other image types remain copyable but currently
+have no large preview. Secret shelves never reveal
 image contents. `tests/clipboard-window-live-smoke.py` verifies automatic entry,
 tab and target arrival, destination loss and the large preview in the actual GUI
 on a private compositor, without clipboard mutation.
-
-For a release build on private sway with a synthetic 3840×2160 PNG at 1280×900,
-the measured raster/whole-renderer times changed as follows: expanded 36 ms →
-1–2 ms, zoom 31 ms → 1–2 ms, native pan 85 ms → about 4 ms, and cached reopen
-36 ms → 1–2 ms. Native RGBA conversion fell from 195 ms to 54 ms after removing
-the redundant box filter. Inline detail remains about 12 ms on its linear path.
-An 8K run also renders visible pixels in 1–2 ms. The repeatable coverage is
-`tests/clipboard-image-performance-smoke.py`; these are measurements on that
-fixture, not a promise for every machine.
 
 ## Legacy proxies (programs started before this update)
 
@@ -230,13 +218,12 @@ Its click opens `vpn-zone-window clip --manager`: the host and each history
 that has been created appear as tabs. The desktop and built-in real home share
 one canonical **Host** history: `main` and legacy `main:<network>` are aliases,
 not separate tabs. The **Host** copy destination remains the shared desktop
-selection; real-home network holders retain their separate lifetimes and direct
-same-home paste behavior. Other containers keep isolated histories and active
-scopes. The manager can browse and explicitly
-**copy** an entry into another history; switching tabs or copying between
-histories does not set an active selection. The separate **Copy to selected
-clipboard** action replaces the chosen live destination. The source history
-entry remains where it was.
+selection; real-home launches in every network use that same active selection
+directly, without separate scopes. Other containers keep isolated histories and
+active scopes. The manager can browse and explicitly **copy** an entry into
+another history; switching tabs or copying between histories does not set an
+active selection. The per-entry **Copy to…** action replaces the chosen live
+destination. The source history entry remains where it was.
 The frame-opened window stays scoped to its own launch and offers paste only
 there. The tray opens one window at a time. Another tray click moves that
 window to the current workspace and focuses it on niri or sway; it does not

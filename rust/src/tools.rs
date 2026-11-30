@@ -110,6 +110,9 @@ pub struct Tools {
     pub nft: PathBuf,
     /// Optional for old manifests: private screenshot capture, never PATH lookup.
     pub grim: Option<PathBuf>,
+    /// Optional for old manifests: `wl-copy` for a screenshot deliberately
+    /// copied into the real home's shared desktop selection.
+    pub wl_copy: Option<PathBuf>,
     /// Optional for old manifests: host-side root-surface video encoding.
     pub ffmpeg: Option<PathBuf>,
     /// Optional for old manifests: the PipeWire broker and its pinned plugins.
@@ -239,6 +242,7 @@ impl Tools {
             secret_tool: take("secret-tool")?,
             nft: take("nft")?,
             grim: entries.get("grim").map(PathBuf::from),
+            wl_copy: entries.get("wl-copy").map(PathBuf::from),
             ffmpeg: entries.get("ffmpeg").map(PathBuf::from),
             gst_launch: entries.get("gst-launch").map(PathBuf::from),
             gst_plugin_path: entries.get("gst-plugin-path").map(OsString::from),

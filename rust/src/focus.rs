@@ -855,7 +855,7 @@ fn paste_from_history(tools: &Tools, pid: i32, label: &str, history: &str) -> u8
     if let Some(instance) = private_clipboard_scope(tools, pid) {
         command.args(["clip", "--clipboard-instance", &instance]);
     } else {
-        if launch_with_tools(tools, pid).is_none_or(|l| l.zone != crate::launch::UNCONFINED) {
+        if !shared_host_clipboard(tools, pid) {
             notify("Не удалось подтвердить приватный буфер этого окна. Перезапустите приложение через обновлённый Cellward.");
             return 1;
         }
@@ -902,7 +902,7 @@ fn paste_entry(tools: &Tools, pid: i32, label: &str, from: &str, id: &str) -> u8
     let request = match private_clipboard_scope(tools, pid) {
         Some(instance) => format!("copy-to\t{from}\t{id}\t{instance}\n"),
         None => {
-            if launch_with_tools(tools, pid).is_none_or(|l| l.zone != crate::launch::UNCONFINED) {
+            if !shared_host_clipboard(tools, pid) {
                 notify("Приватный буфер этого окна не подтверждён; буфер хоста не изменён. Перезапустите приложение через обновлённый Cellward.");
                 return 1;
             }
@@ -929,10 +929,7 @@ fn paste_entry(tools: &Tools, pid: i32, label: &str, from: &str, id: &str) -> u8
     0
 }
 
-/// Read the immutable scope from our actual host-side supervisor, never
-/// infer a live instance from the current network or a history tab.
-fn private_clipboard_scope(tools: &Tools, pid: i32) -> Option<String> {
-    let held = crate::sys::pidfd_open(pid)?;
+fn clipboard_args(tools: &Tools, pid: i32) -> Option<crate::wl_sandbox::Args> {
     if !runs_core(pid, Path::new(&tools.core)) {
         return None;
     }
@@ -943,7 +940,21 @@ fn private_clipboard_scope(tools: &Tools, pid: i32) -> Option<String> {
         .iter()
         .map(|w| Some(OsString::from(std::str::from_utf8(w).ok()?)))
         .collect::<Option<_>>()?;
-    let parsed = crate::wl_sandbox::Args::parse(&args).ok()?;
+    crate::wl_sandbox::Args::parse(&args).ok()
+}
+
+fn shared_host_clipboard(tools: &Tools, pid: i32) -> bool {
+    clipboard_args(tools, pid).is_some_and(|args| args.shares_host_clipboard())
+}
+
+/// Read the immutable scope from our actual host-side supervisor, never
+/// infer a live instance from the current network or a history tab.
+fn private_clipboard_scope(tools: &Tools, pid: i32) -> Option<String> {
+    let held = crate::sys::pidfd_open(pid)?;
+    let parsed = clipboard_args(tools, pid)?;
+    if shared_host_clipboard(tools, pid) {
+        return None;
+    }
     let scope = match parsed.clipboard_scope {
         Some((scope, _, _)) => scope,
         None if parsed.zone == crate::wl_sandbox::NO_ZONE && parsed.proxy => {

@@ -213,10 +213,9 @@ pub enum Msg {
         Result<(Arc<crate::thumb::Source>, crate::thumb::Thumb, u32), String>,
     ),
     FitLoaded(String, u64, u32, Result<crate::thumb::Thumb, String>),
-    NativeLoaded(String, u64, Result<crate::thumb::Thumb, String>),
-    PreviewNative(bool),
     PreviewExpand,
     PreviewMaximize,
+    Maximized(bool),
     PreviewClose,
     Resized(f32),
     Opened(iced::window::Id),
@@ -326,14 +325,12 @@ struct CachedImage {
     source: Arc<crate::thumb::Source>,
     fit: iced::widget::image::Handle,
     fit_width: u32,
-    full: Option<iced::widget::image::Handle>,
 }
 
 struct ImagePreview {
     id: u64,
     history: String,
     image: Option<FullImage>,
-    native: bool,
     expanded: bool,
 }
 
@@ -371,6 +368,7 @@ pub struct Clip {
     image_preview: Option<ImagePreview>,
     full_images: HashMap<(String, u64), Result<CachedImage, String>>,
     window_width: f32,
+    maximized: bool,
     /// The search's generation: an answer to an older one is dropped.
     gen: u64,
     /// The typing's: a rest of an older one asks nothing.
@@ -678,6 +676,7 @@ impl Clip {
             image_preview: None,
             full_images: HashMap::new(),
             window_width: 640.0,
+            maximized: false,
             gen: 0,
             typed: 0,
             selected: None,
@@ -1177,7 +1176,7 @@ impl Clip {
     }
 
     fn ensure_fit(&mut self) -> Task<Msg> {
-        let Some(preview) = self.image_preview.as_ref().filter(|p| !p.native) else {
+        let Some(preview) = self.image_preview.as_ref() else {
             return Task::none();
         };
         let (history, id) = (preview.history.clone(), preview.id);
@@ -1202,44 +1201,11 @@ impl Clip {
         )
     }
 
-    fn preview_native(&mut self, native: bool) -> Task<Msg> {
-        let Some(preview) = &mut self.image_preview else {
-            return Task::none();
-        };
-        preview.native = native;
-        let (history, id) = (preview.history.clone(), preview.id);
-        let Some(Ok(cached)) = self.full_images.get(&(history.clone(), id)) else {
-            return Task::none();
-        };
-        if !native {
-            let image = (
-                cached.fit.clone(),
-                cached.source.width(),
-                cached.source.height(),
-            );
-            if let Some(preview) = &mut self.image_preview {
-                preview.image = Some(Ok(image));
-            }
-            return self.ensure_fit();
-        }
-        if let Some(full) = &cached.full {
-            let image = Some(Ok((
-                full.clone(),
-                cached.source.width(),
-                cached.source.height(),
-            )));
-            if let Some(preview) = &mut self.image_preview {
-                preview.image = image;
-            }
-            return Task::none();
-        }
-        let source = cached.source.clone();
-        Task::perform(clipd::off_thread(move || source.full()), move |result| {
-            Msg::NativeLoaded(
-                history.clone(),
-                id,
-                result.unwrap_or_else(|| Err("обработка изображения прервана".into())),
-            )
+    fn maximized_task() -> Task<Msg> {
+        iced::window::latest().then(|window| {
+            window.map_or_else(Task::none, |id| {
+                iced::window::is_maximized(id).map(Msg::Maximized)
+            })
         })
     }
 
@@ -1277,7 +1243,6 @@ impl Clip {
             id,
             history: history.clone(),
             image: error.clone().map(Err).or(cached),
-            native: false,
             expanded,
         });
         if error.is_some() {
@@ -1340,7 +1305,6 @@ impl Clip {
                         source,
                         fit: handle,
                         fit_width,
-                        full: None,
                     }
                 });
                 let current = image
@@ -1359,9 +1323,6 @@ impl Clip {
                     .as_mut()
                     .filter(|p| p.id == id && p.history == history)
                 {
-                    if preview.native {
-                        return self.preview_native(true);
-                    }
                     preview.image = Some(current);
                 }
             }
@@ -1387,7 +1348,7 @@ impl Clip {
                         if let Some(preview) = self
                             .image_preview
                             .as_mut()
-                            .filter(|p| p.id == id && p.history == history && !p.native)
+                            .filter(|p| p.id == id && p.history == history)
                         {
                             preview.image = Some(Err(why));
                         }
@@ -1396,44 +1357,7 @@ impl Clip {
                 if let Some(preview) = self
                     .image_preview
                     .as_mut()
-                    .filter(|p| p.id == id && p.history == history && !p.native)
-                {
-                    if let Some(image) = current {
-                        preview.image = Some(Ok(image));
-                    }
-                }
-            }
-            Msg::NativeLoaded(history, id, result) => {
-                let mut current = None;
-                match result {
-                    Ok(full) => {
-                        let handle = iced::widget::image::Handle::from_rgba(
-                            full.width,
-                            full.height,
-                            full.rgba,
-                        );
-                        if let Some(Ok(cached)) = self.full_images.get_mut(&(history.clone(), id)) {
-                            cached.full = Some(handle);
-                            current = cached
-                                .full
-                                .clone()
-                                .map(|full| (full, cached.source.width(), cached.source.height()));
-                        }
-                    }
-                    Err(why) => {
-                        if let Some(preview) = self
-                            .image_preview
-                            .as_mut()
-                            .filter(|p| p.id == id && p.history == history && p.native)
-                        {
-                            preview.image = Some(Err(why));
-                        }
-                    }
-                }
-                if let Some(preview) = self
-                    .image_preview
-                    .as_mut()
-                    .filter(|p| p.id == id && p.history == history && p.native)
+                    .filter(|p| p.id == id && p.history == history)
                 {
                     if let Some(image) = current {
                         preview.image = Some(Ok(image));
@@ -1444,14 +1368,17 @@ impl Clip {
                 if let Some(preview) = &mut self.image_preview {
                     preview.expanded = true;
                 }
-                return self.ensure_fit();
+                return Task::batch([self.ensure_fit(), Self::maximized_task()]);
             }
-            Msg::PreviewNative(native) => return self.preview_native(native),
             Msg::PreviewMaximize => {
                 return iced::window::latest().then(|window| {
-                    window.map_or_else(Task::none, |id| iced::window::maximize(id, true))
-                })
+                    window.map_or_else(Task::none, |id| {
+                        iced::window::toggle_maximize(id)
+                            .chain(iced::window::is_maximized(id).map(Msg::Maximized))
+                    })
+                });
             }
+            Msg::Maximized(maximized) => self.maximized = maximized,
             Msg::PreviewClose => {
                 self.image_preview = None;
                 return self.detail_task();
@@ -2691,22 +2618,15 @@ impl Clip {
         let image = iced::widget::image::viewer(handle.clone())
             .width(Length::Fill)
             .height(Length::Fill)
-            .content_fit(if preview.native {
-                iced::ContentFit::None
-            } else {
-                iced::ContentFit::Contain
-            })
+            .content_fit(iced::ContentFit::Contain)
             .filter_method(iced::widget::image::FilterMethod::Nearest)
             .min_scale(0.05)
             .max_scale(20.0);
         // A new texture never inherits another mode's scale or pan.
-        iced::widget::keyed_column![(
-            (preview.id, preview.native, preview.expanded, handle.id()),
-            image
-        )]
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+        iced::widget::keyed_column![((preview.id, preview.expanded, handle.id()), image)]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
     }
 
     fn view_details(&self) -> Element<'_, Msg> {
@@ -2719,16 +2639,8 @@ impl Clip {
             match self.image_preview.as_ref().filter(|p| p.id == e.id) {
                 Some(preview) => match &preview.image {
                     Some(Ok((handle, width, height))) => column![
-                        row![
-                            button(ui(UiKey::PreviewOpen)).on_press(Msg::PreviewExpand),
-                            button(if preview.native {
-                                ui(UiKey::PreviewFit)
-                            } else {
-                                ui(UiKey::PreviewNative)
-                            })
-                            .on_press(Msg::PreviewNative(!preview.native)),
-                        ]
-                        .spacing(8),
+                        row![button(ui(UiKey::PreviewOpen)).on_press(Msg::PreviewExpand)]
+                            .spacing(8),
                         text(format!("{width} × {height}")).size(12).style(dim),
                         self.zoomable_image(preview, handle),
                     ]
@@ -2907,13 +2819,12 @@ impl Clip {
     fn view_image_preview<'a>(&'a self, preview: &'a ImagePreview) -> Element<'a, Msg> {
         let controls = row![
             button(ui(UiKey::PreviewBack)).on_press(Msg::PreviewClose),
-            button(if preview.native {
-                ui(UiKey::PreviewFit)
+            button(if self.maximized {
+                ui(UiKey::PreviewRestore)
             } else {
-                ui(UiKey::PreviewNative)
+                ui(UiKey::PreviewMaximize)
             })
-            .on_press(Msg::PreviewNative(!preview.native)),
-            button(ui(UiKey::PreviewMaximize)).on_press(Msg::PreviewMaximize),
+            .on_press(Msg::PreviewMaximize),
             container(text("")).width(Length::Fill),
             button(text("✕").size(16))
                 .padding([4, 10])
@@ -4023,63 +3934,6 @@ mod tests {
         let preview = c.image_preview.as_ref().unwrap();
         assert!(preview.expanded);
         assert!(preview.image.is_some(), "a cached image must not reload");
-        assert_eq!(c.full_images.len(), 1);
-    }
-
-    #[test]
-    fn full_rgba_is_allocated_only_for_native_and_reused_when_returning() {
-        let mut c = clip();
-        let mut image = entry(1, 10);
-        image.types = vec![("image/png".into(), 100)];
-        c.entries = vec![image];
-        let _ = c.update(Msg::Preview(1));
-        let _ = c.update(Msg::PreviewLoaded(
-            "main".into(),
-            1,
-            Ok((
-                Arc::new(crate::thumb::Source::from_rgba(
-                    2,
-                    1,
-                    vec![1, 2, 3, 4, 5, 6, 7, 8],
-                )),
-                crate::thumb::Thumb {
-                    width: 2,
-                    height: 1,
-                    rgba: vec![1, 2, 3, 4, 5, 6, 7, 8],
-                },
-                2,
-            )),
-        ));
-        assert!(c.full_images.get(&("main".to_owned(), 1)).unwrap().is_ok());
-        assert!(c
-            .full_images
-            .get(&("main".to_owned(), 1))
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .full
-            .is_none());
-        let _ = c.update(Msg::PreviewNative(true));
-        let _ = c.update(Msg::NativeLoaded(
-            "main".into(),
-            1,
-            Ok(crate::thumb::Thumb {
-                width: 2,
-                height: 1,
-                rgba: vec![1, 2, 3, 4, 5, 6, 7, 8],
-            }),
-        ));
-        assert!(c
-            .full_images
-            .get(&("main".to_owned(), 1))
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .full
-            .is_some());
-        let _ = c.update(Msg::PreviewNative(false));
-        let _ = c.update(Msg::PreviewNative(true));
-        assert!(c.image_preview.as_ref().unwrap().image.is_some());
         assert_eq!(c.full_images.len(), 1);
     }
 

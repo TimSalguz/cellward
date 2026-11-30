@@ -1147,11 +1147,7 @@ pub fn run(tools: &Tools, argv: &[OsString]) -> u8 {
         if always_focused {
             wrap.push("--always-focused".into());
         }
-        let automation = selection.automation
-            || record_name(&selection)
-                .and_then(|name| crate::container::load(tools, &name))
-                .and_then(|c| c.automation)
-                .is_some_and(|a| a.value);
+        let automation = launch_automation(tools, &selection);
         if automation {
             wrap.push("--automation".into());
         }
@@ -1773,11 +1769,11 @@ pub fn run(tools: &Tools, argv: &[OsString]) -> u8 {
         return 1;
     }
     let through_wl_sandbox = compositor_wrap.is_some();
-    // Bind the active clipboard to the actual, now-ready holder. Its network
-    // and history name are not clipboard identities. Headless launches have
-    // no compositor/selection to isolate.
+    // The real home and the desktop share the compositor's active selection.
+    // Only a genuinely separate scope or automation needs the private broker.
+    let shared_clipboard = shared_host_clipboard(tools, &selection);
     if has_display() {
-        if compositor_wrap.is_some() {
+        if compositor_wrap.is_some() && !shared_clipboard {
             let runtime = crate::broker::runtime_dir();
             if !crate::clipboard_endpoint::path(&runtime).exists() {
                 let started = Command::new(&tools.systemctl)
@@ -1799,24 +1795,26 @@ pub fn run(tools: &Tools, argv: &[OsString]) -> u8 {
                 }
             }
         }
-        if let (Some(id), Some(wrapped)) = (&instance_id, &mut compositor_wrap) {
-            let owner = crate::instance::up(&tools.state, id)
-                .and_then(|pid| crate::sys::process_stamp(pid).map(|stamp| (pid, stamp)));
-            let Some((pid, stamp)) = owner else {
-                refuse(
-                    tools,
-                    "Запуск остановился до подключения приватного буфера обмена",
+        if !shared_clipboard {
+            if let (Some(id), Some(wrapped)) = (&instance_id, &mut compositor_wrap) {
+                let owner = crate::instance::up(&tools.state, id)
+                    .and_then(|pid| crate::sys::process_stamp(pid).map(|stamp| (pid, stamp)));
+                let Some((pid, stamp)) = owner else {
+                    refuse(
+                        tools,
+                        "Запуск остановился до подключения приватного буфера обмена",
+                    );
+                    return EXIT_NOT_STARTED;
+                };
+                wrapped.splice(
+                    wrapped.len() - 1..wrapped.len() - 1,
+                    [
+                        OsString::from("--clipboard-scope"),
+                        OsString::from(id),
+                        OsString::from(format!("{pid}:{stamp}")),
+                    ],
                 );
-                return EXIT_NOT_STARTED;
-            };
-            wrapped.splice(
-                wrapped.len() - 1..wrapped.len() - 1,
-                [
-                    OsString::from("--clipboard-scope"),
-                    OsString::from(id),
-                    OsString::from(format!("{pid}:{stamp}")),
-                ],
-            );
+            }
         }
     }
     let exec = match compositor_wrap {
@@ -2569,6 +2567,21 @@ fn clip_history_name(selection: &Selection) -> Option<String> {
         }
         _ => record_name(selection),
     }
+}
+
+fn launch_automation(tools: &Tools, selection: &Selection) -> bool {
+    selection.automation
+        || record_name(selection)
+            .and_then(|name| crate::container::load(tools, &name))
+            .and_then(|c| c.automation)
+            .is_some_and(|a| a.value)
+}
+
+fn shared_host_clipboard(tools: &Tools, selection: &Selection) -> bool {
+    !launch_automation(tools, selection)
+        && clip_history_name(selection).is_some_and(|history| {
+            crate::clipboard_scope::canonical_history(&history) == crate::clipboard_scope::HOST
+        })
 }
 
 /// One launch, one container (`docs/PERMISSIONS.md` §11.7): the name —
@@ -3998,6 +4011,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(clip_history_name(&main_home).as_deref(), Some("main"));
+        assert!(shared_host_clipboard(&tools, &main_home));
+        let mut automated = main_home.clone();
+        automated.automation = true;
+        assert!(!shared_host_clipboard(&tools, &automated));
         let private = resolve_selection(
             &tools,
             Selection::parse(&[

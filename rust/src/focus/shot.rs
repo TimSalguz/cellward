@@ -1,4 +1,5 @@
-//! Host-side screenshots to one authenticated private clipboard. No host export.
+//! Host-side screenshots to one authenticated private clipboard, or the real
+//! home's shared desktop selection. No export into another private container.
 use super::*;
 use crate::clipboard_client::{Client, Reply, Request, Selection};
 use crate::clipboard_endpoint as endpoint;
@@ -423,6 +424,30 @@ fn exchange(client: &mut Client, request: Request<'_>) -> Result<Reply, ()> {
     }
 }
 
+fn copy_host_image(wl_copy: &Path, png: &[u8]) -> Result<(), ()> {
+    if !wl_copy.is_absolute() {
+        return Err(());
+    }
+    let mut child = Command::new(wl_copy)
+        .args(["-t", "image/png"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| ())?;
+    child
+        .stdin
+        .take()
+        .ok_or(())?
+        .write_all(png)
+        .map_err(|_| ())?;
+    if child.wait().map_err(|_| ())?.success() {
+        Ok(())
+    } else {
+        Err(())
+    }
+}
+
 pub(crate) fn run(tools: &Tools, args: &[OsString]) -> u8 {
     let (pid, mode, proxy_fd) = match args {
         [pid, mode] => (pid, mode, None),
@@ -441,8 +466,7 @@ pub(crate) fn run(tools: &Tools, args: &[OsString]) -> u8 {
     };
     let attempt = (|| -> Result<bool, ()> {
         let owner = crate::sys::pidfd_open(pid).ok_or(())?;
-        let scope = private_clipboard_scope(tools, pid)
-            .ok_or_else(|| eprintln!("window-screenshot: no private clipboard scope"))?;
+        let scope = private_clipboard_scope(tools, pid);
         let target = if proxy_fd.is_some() {
             None
         } else {
@@ -484,30 +508,39 @@ pub(crate) fn run(tools: &Tools, args: &[OsString]) -> u8 {
             eprintln!("window-screenshot: the launch exited");
             return Err(());
         }
-        let runtime = crate::broker::runtime_dir();
-        let bound = endpoint::lookup(&runtime, &scope).map_err(|_| {
-            eprintln!("window-screenshot: cannot find the private clipboard");
-        })?;
-        let mut client = Client::new(bound.data).map_err(|_| {
-            eprintln!("window-screenshot: cannot connect to the private clipboard");
-        })?;
-        let Reply::Begun(epoch) = exchange(&mut client, Request::BeginCapture { user_copy: true })
-            .map_err(|_| eprintln!("window-screenshot: cannot begin the clipboard capture"))?
-        else {
-            return Err(());
-        };
-        match exchange(
-            &mut client,
-            Request::FinishCapture {
-                epoch,
-                parts: &[("image/png", &png)],
-            },
-        ) {
-            Ok(Reply::Set(_)) => {}
-            _ => {
-                let _ = exchange(&mut client, Request::AbortCapture { epoch });
+        if let Some(scope) = scope {
+            let runtime = crate::broker::runtime_dir();
+            let bound = endpoint::lookup(&runtime, &scope).map_err(|_| {
+                eprintln!("window-screenshot: cannot find the private clipboard");
+            })?;
+            let mut client = Client::new(bound.data).map_err(|_| {
+                eprintln!("window-screenshot: cannot connect to the private clipboard");
+            })?;
+            let Reply::Begun(epoch) =
+                exchange(&mut client, Request::BeginCapture { user_copy: true }).map_err(|_| {
+                    eprintln!("window-screenshot: cannot begin the clipboard capture")
+                })?
+            else {
                 return Err(());
+            };
+            match exchange(
+                &mut client,
+                Request::FinishCapture {
+                    epoch,
+                    parts: &[("image/png", &png)],
+                },
+            ) {
+                Ok(Reply::Set(_)) => {}
+                _ => {
+                    let _ = exchange(&mut client, Request::AbortCapture { epoch });
+                    return Err(());
+                }
             }
+        } else {
+            let wl_copy = tools.wl_copy.as_deref().ok_or(())?;
+            copy_host_image(wl_copy, &png).map_err(|_| {
+                eprintln!("window-screenshot: cannot copy to the shared desktop selection");
+            })?;
         }
         if let Some(target) = target {
             let _ = target.restore();
@@ -517,7 +550,7 @@ pub(crate) fn run(tools: &Tools, args: &[OsString]) -> u8 {
             None,
             "2500",
             label(Key::ScreenshotCopied),
-            &scope,
+            crate::clipboard_scope::HOST,
         );
         Ok(true)
     })();
@@ -741,5 +774,21 @@ mod tests {
         assert!(rgba_png(1, 1, 3, 0, &[0; 3]).is_err());
         assert!(rgba_png(i32::MAX, 1, 4, 0, &[]).is_err());
         assert!(rgba_png(1, 1, 4, 99, &[0; 4]).is_err());
+    }
+
+    #[test]
+    fn shared_screenshots_use_the_pinned_host_copy_tool() {
+        let dir = std::env::temp_dir().join(format!("vz-shot-host-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        let tool = dir.join("wl-copy");
+        let copied = dir.join("image");
+        std::fs::write(&tool, format!("#!/bin/sh\ncat > '{}'\n", copied.display())).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o700)).unwrap();
+        copy_host_image(&tool, b"png").unwrap();
+        assert_eq!(std::fs::read(&copied).unwrap(), b"png");
+        assert!(copy_host_image(Path::new("wl-copy"), b"png").is_err());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

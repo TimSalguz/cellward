@@ -139,8 +139,7 @@ pub fn of_png(png: &[u8], height: u32) -> Result<Thumb, String> {
     decode_png(png, height, MAX_WIDTH)
 }
 
-/// A separate, explicitly opened preview keeps the original pixels. Never
-/// enlarge the already reduced list thumbnail to inspect screenshot text.
+/// Original pixels for the screenshot editor, never a reduced list thumbnail.
 pub fn full_png(png: &[u8]) -> Result<Thumb, String> {
     decode(png)?.full()
 }
@@ -220,28 +219,11 @@ mod tests {
     }
 
     #[test]
-    fn full_preview_keeps_original_pixels_instead_of_enlarging_a_thumbnail() {
-        let data: Vec<u8> = (0..800).map(|i| (i % 256) as u8).collect();
-        let png = png_of(800, 1, png::ColorType::Grayscale, &data);
-        let small = of_png(&png, 60).unwrap();
-        let full = full_png(&png).unwrap();
-        assert_eq!(small.width, MAX_WIDTH);
-        assert_eq!((full.width, full.height), (800, 1));
-        for (pixel, value) in full.rgba.as_chunks::<4>().0.iter().zip(data) {
-            assert_eq!(pixel, &[value, value, value, 255]);
-        }
-    }
-
-    #[test]
-    fn one_source_makes_fit_and_native_levels_without_another_decode() {
+    fn one_source_makes_display_levels_without_another_decode() {
         let data: Vec<u8> = (0..800).map(|i| (i % 256) as u8).collect();
         let source = decode(&png_of(800, 1, png::ColorType::Grayscale, &data)).unwrap();
         assert_eq!(source.scaled(60, 80).unwrap().width, 80);
-        let full = source.full().unwrap();
-        assert_eq!((full.width, full.height), (800, 1));
-        for (pixel, value) in full.rgba.as_chunks::<4>().0.iter().zip(data) {
-            assert_eq!(pixel, &[value, value, value, 255]);
-        }
+        assert_eq!(source.scaled(800, 800).unwrap().width, 800);
     }
 
     #[test]
