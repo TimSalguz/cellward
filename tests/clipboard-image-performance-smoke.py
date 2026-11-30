@@ -171,7 +171,7 @@ def main():
         mark('cached_reopen')
         subprocess.run([args.wtype, '-k', 'Escape'], env=env, check=True, timeout=5)
         time.sleep(.3)
-        pointer(f'move {output_width - 28} 60\npress\nrelease\n')
+        subprocess.run([args.wtype, '-k', 'Escape'], env=env, check=True, timeout=5)
         wire.wait_for(lambda: window.poll() is not None)
         assert window.returncode == 1
         assert not any(r.startswith(('copy\t', 'copy-to\t', 'select\t')) for r in requests)

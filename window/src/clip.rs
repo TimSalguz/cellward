@@ -71,7 +71,12 @@ impl std::fmt::Display for ClipboardTarget {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Host => f.write_str("Рабочий стол (хост, общий буфер)"),
-            Self::Instance(id) => write!(f, "Контейнер: {id}"),
+            Self::Instance(id) => match id.strip_prefix("main:u") {
+                Some(pid) if !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()) => {
+                    write!(f, "Окно без контейнера · PID {pid}")
+                }
+                _ => write!(f, "Контейнер: {id}"),
+            },
         }
     }
 }
@@ -225,7 +230,6 @@ pub enum Msg {
     Rested(u64),
     Select(usize),
     Paste(u64),
-    CopyForPaste(u64),
     CopyToAsk(u64),
     LocalTarget(ClipboardTarget),
     CopyTo(u64),
@@ -1010,6 +1014,7 @@ impl Clip {
         }
     }
 
+    #[cfg(test)]
     fn copy_request(&self, id: u64) -> String {
         self.copy_request_to(id, &self.target)
     }
@@ -1111,6 +1116,7 @@ impl Clip {
         )
     }
 
+    #[cfg(test)]
     fn can_copy_for_paste(&self, id: u64) -> bool {
         self.can_copy_to(id, &self.target)
     }
@@ -1542,15 +1548,6 @@ impl Clip {
                     return self.update(Msg::TypeSend(id));
                 }
                 self.paste(id);
-            }
-            Msg::CopyForPaste(id) => {
-                // Password export keeps its separate confirmation path.
-                if self.can_copy_for_paste(id) {
-                    let target = self.target.clone();
-                    return self.ok(self.copy_request(id), move |r| {
-                        Msg::CopiedForPaste(target.clone(), r)
-                    });
-                }
             }
             Msg::CopyToAsk(id) => {
                 if !self.secrets && self.entry(id).is_some() && !self.type_busy {
@@ -2280,7 +2277,7 @@ impl Clip {
     }
 
     pub fn key(&mut self, press: Press) -> Task<Msg> {
-        if self.image_preview.is_some() {
+        if self.image_preview.as_ref().is_some_and(|p| p.expanded) {
             if press == Press::Escape {
                 self.image_preview = None;
                 return self.detail_task();
@@ -2377,7 +2374,19 @@ impl Clip {
         }
         let mut page = column![].spacing(8).padding(12);
         if self.manager {
-            let mut tabs = row![label("Буферы")].spacing(5).align_y(Alignment::Center);
+            page = page.push(
+                row![
+                    label("Буферы"),
+                    container(text("")).width(Length::Fill),
+                    button(text("✕").size(16))
+                        .padding([4, 10])
+                        .style(button::secondary)
+                        .on_press(Msg::Close),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            );
+            let mut tabs = row![].spacing(5).align_y(Alignment::Center);
             for name in &self.tabs {
                 let label = if name == "host" {
                     "Хост"
@@ -2394,13 +2403,6 @@ impl Clip {
                         .on_press(Msg::Switch(name.clone())),
                 );
             }
-            tabs = tabs.push(container(text("")).width(Length::Fill));
-            tabs = tabs.push(
-                button(text("✕").size(16))
-                    .padding([4, 10])
-                    .style(button::secondary)
-                    .on_press(Msg::Close),
-            );
             page = page.push(tabs.wrap().vertical_spacing(6));
         }
         let mut shelves = row![
@@ -2681,15 +2683,30 @@ impl Clip {
         }
     }
 
-    fn detail_image(
+    fn zoomable_image<'a>(
         &self,
-        id: u64,
-        fallback: &iced::widget::image::Handle,
-    ) -> iced::widget::image::Handle {
-        self.thumbs
-            .get(&id)
-            .and_then(|made| made.as_ref().ok().cloned())
-            .unwrap_or_else(|| fallback.clone())
+        preview: &'a ImagePreview,
+        handle: &iced::widget::image::Handle,
+    ) -> Element<'a, Msg> {
+        let image = iced::widget::image::viewer(handle.clone())
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .content_fit(if preview.native {
+                iced::ContentFit::None
+            } else {
+                iced::ContentFit::Contain
+            })
+            .filter_method(iced::widget::image::FilterMethod::Nearest)
+            .min_scale(0.05)
+            .max_scale(20.0);
+        // A new texture never inherits another mode's scale or pan.
+        iced::widget::keyed_column![(
+            (preview.id, preview.native, preview.expanded, handle.id()),
+            image
+        )]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
     }
 
     fn view_details(&self) -> Element<'_, Msg> {
@@ -2713,16 +2730,7 @@ impl Clip {
                         ]
                         .spacing(8),
                         text(format!("{width} × {height}")).size(12).style(dim),
-                        iced::widget::image::viewer(self.detail_image(e.id, handle))
-                            .width(Length::Fill)
-                            .height(Length::Fill)
-                            .content_fit(if preview.native {
-                                iced::ContentFit::None
-                            } else {
-                                iced::ContentFit::Contain
-                            })
-                            .min_scale(0.05)
-                            .max_scale(20.0),
+                        self.zoomable_image(preview, handle),
                     ]
                     .spacing(6)
                     .height(Length::Fill)
@@ -2917,17 +2925,7 @@ impl Clip {
         let content: Element<'a, Msg> = match &preview.image {
             Some(Ok((handle, width, height))) => column![
                 text(format!("{width} × {height} · {}", ui(UiKey::PreviewHelp))).size(12),
-                iced::widget::image::viewer(handle.clone())
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .content_fit(if preview.native {
-                        iced::ContentFit::None
-                    } else {
-                        iced::ContentFit::Contain
-                    })
-                    .filter_method(iced::widget::image::FilterMethod::Nearest)
-                    .min_scale(0.05)
-                    .max_scale(20.0),
+                self.zoomable_image(preview, handle),
             ]
             .spacing(8)
             .into(),
@@ -3109,22 +3107,6 @@ impl Clip {
             }
         }
         let mut line = row![].spacing(8).align_y(Alignment::Center);
-        if !self.secrets {
-            line = line.push(
-                row![
-                    text("В:").size(13),
-                    pick_list(self.targets.as_slice(), Some(&self.target), Msg::Target),
-                    button(text("Скопировать в выбранный буфер").size(13))
-                        .style(crate::appearance::primary_button)
-                        .on_press_maybe(
-                            self.can_copy_for_paste(e.id)
-                                .then_some(Msg::CopyForPaste(e.id)),
-                        ),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-            );
-        }
         if self.can_paste || self.type_enabled {
             line = line.push(
                 button(
@@ -3603,9 +3585,7 @@ impl Clip {
                         _ => None,
                     }
                 }
-                iced::Event::Window(iced::window::Event::CloseRequested) => {
-                    Some(Msg::Key(Press::Escape))
-                }
+                iced::Event::Window(iced::window::Event::CloseRequested) => Some(Msg::Close),
                 iced::Event::Window(iced::window::Event::Resized(size)) => {
                     Some(Msg::Resized(size.width))
                 }
@@ -4002,13 +3982,15 @@ mod tests {
     }
 
     #[test]
-    fn detail_preview_reuses_the_list_thumbnail_instead_of_the_large_fit() {
-        let mut c = clip();
-        let thumbnail = iced::widget::image::Handle::from_rgba(1, 1, vec![1, 2, 3, 255]);
-        c.thumbs.insert(1, Ok(thumbnail.clone()));
-        let fit = iced::widget::image::Handle::from_rgba(1280, 720, vec![0; 1280 * 720 * 4]);
-        assert_eq!(c.detail_image(1, &fit), thumbnail);
-        assert_eq!(c.detail_image(2, &fit), fit);
+    fn unconfined_clipboard_targets_are_not_called_containers() {
+        assert_eq!(
+            ClipboardTarget::Instance("main:u16225".into()).to_string(),
+            "Окно без контейнера · PID 16225"
+        );
+        assert_eq!(
+            ClipboardTarget::Instance("main-host-2".into()).to_string(),
+            "Контейнер: main-host-2"
+        );
     }
 
     #[test]
@@ -4587,45 +4569,6 @@ mod tests {
             "scrollbar floats over content: {content:?} vs {:?}",
             node.bounds()
         );
-    }
-
-    #[test]
-    fn default_destination_and_copy_action_stay_together_when_actions_wrap() {
-        let mut c = clip();
-        c.targets = vec![
-            ClipboardTarget::Host,
-            ClipboardTarget::Instance("chosen-instance".into()),
-        ];
-        c.target = ClipboardTarget::Instance("chosen-instance".into());
-        let e = entry(1, 10);
-        for width in [1200.0, 560.0] {
-            let mut actions = c.actions(&e);
-            let mut tree = iced::advanced::widget::Tree::new(&actions);
-            let renderer = iced::Renderer::new(iced::Font::default(), iced::Pixels(16.0));
-            let limits =
-                iced::advanced::layout::Limits::new(Size::ZERO, Size::new(width, f32::INFINITY));
-            let node = actions
-                .as_widget_mut()
-                .layout(&mut tree, &renderer, &limits);
-            let children = node.children();
-            assert!(children.len() > 1);
-            if width < 900.0 {
-                assert!(
-                    children[1].bounds().y > children[0].bounds().y,
-                    "narrow actions did not wrap"
-                );
-            }
-            let copy_group = children[0].children();
-            assert_eq!(copy_group.len(), 3);
-            let destination = copy_group[1].bounds();
-            let copy = copy_group[2].bounds();
-            assert!(destination.x + destination.width <= copy.x);
-            assert!(
-                ((destination.y + destination.height / 2.0) - (copy.y + copy.height / 2.0)).abs()
-                    < 0.01,
-                "destination and copy action split at width {width}"
-            );
-        }
     }
 
     #[test]
