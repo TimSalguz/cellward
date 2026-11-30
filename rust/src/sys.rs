@@ -364,6 +364,26 @@ impl Inotify {
         Ok(())
     }
 
+    /// Block until the watch has something for [`Inotify::names`].
+    pub fn wait(&self) -> io::Result<()> {
+        use std::os::fd::AsRawFd;
+        let mut pfd = libc::pollfd {
+            fd: self.fd.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        loop {
+            // SAFETY: one valid pollfd remains live throughout the call.
+            let rc = unsafe { libc::poll(&mut pfd, 1, -1) };
+            if rc >= 0 {
+                return Ok(());
+            }
+            if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                return Err(io::Error::last_os_error());
+            }
+        }
+    }
+
     /// The names that appeared, or none when a poll was stale (an epoch watch
     /// may have been replaced since that poll). When the queue overflowed,
     /// every name in the directory — the caller cannot know what it missed.
@@ -980,6 +1000,26 @@ mod inotify_tests {
         let watch = Inotify::watch_for(&dir, libc::IN_CREATE | libc::IN_DELETE).unwrap();
         assert!(watch.names().unwrap().is_empty());
         std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn a_watch_waits_for_an_entry() {
+        let dir = std::env::temp_dir().join(format!("vz-blocking-watch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        let watch = Inotify::watch(&dir).unwrap();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let waiter = std::thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            watch.wait().unwrap();
+            watch.names().unwrap()
+        });
+        started_rx.recv().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(!waiter.is_finished());
+        std::fs::write(dir.join("pipewire-0"), []).unwrap();
+        assert_eq!(waiter.join().unwrap(), ["pipewire-0"]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

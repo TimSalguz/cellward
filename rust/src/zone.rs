@@ -6679,6 +6679,10 @@ fn seal_runtime(zone: &Zone) -> Result<(), String> {
                 Err(e) => return Err(format!("cannot open {}: {e}", held.display())),
             };
             thread::spawn(move || loop {
+                if let Err(e) = watch.wait() {
+                    eprintln!("zone {name}: the runtime watch ended ({e})");
+                    return;
+                }
                 let names = match watch.names() {
                     Ok(names) => names,
                     Err(e) => {
