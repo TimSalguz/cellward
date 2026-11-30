@@ -204,7 +204,7 @@ impl List {
                     .on_press_maybe(self.armed.then_some(Msg::Allow)),
                 button(text("Ничего  Esc").size(14))
                     .padding([6, 14])
-                    .style(button::secondary)
+                    .style(crate::appearance::secondary_button)
                     .on_press(Msg::Cancel),
             ]
             .spacing(8)

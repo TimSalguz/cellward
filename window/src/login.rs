@@ -307,11 +307,11 @@ impl Form {
                 container(text(wait).size(13)).width(Length::Fill),
                 button(text("Подключить  Enter").size(14))
                     .padding([6, 14])
-                    .style(button::primary)
+                    .style(crate::appearance::primary_button)
                     .on_press_maybe(ready.then_some(Msg::Connect)),
                 button(text("Отмена  Esc").size(14))
                     .padding([6, 14])
-                    .style(button::secondary)
+                    .style(crate::appearance::secondary_button)
                     .on_press(Msg::Cancel),
             ]
             .spacing(8)

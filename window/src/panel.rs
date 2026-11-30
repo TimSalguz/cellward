@@ -40,7 +40,7 @@ use std::time::Instant;
 use crate::appearance::{self, ThemeChoice};
 use iced::keyboard::{self, key, Key};
 use iced::widget::{
-    button, column, container, pick_list, row, scrollable, text, text_input, tooltip,
+    button, checkbox, column, container, pick_list, row, scrollable, text, text_input, tooltip,
 };
 use iced::{Alignment, Color, Element, Length, Size, Subscription, Task};
 
@@ -50,6 +50,14 @@ struct Cont {
     name: String,
     home: String,
     network: String,
+    timezone: String,
+    timezone_source: String,
+    hostname: String,
+    hostname_source: String,
+    mask_host_config: bool,
+    mask_host_config_source: String,
+    hide_cellward: bool,
+    hide_cellward_source: String,
     color: Option<Color>,
     /// Granted directories, with when they are taken back (0: never).
     paths: Vec<(String, u64)>,
@@ -338,12 +346,47 @@ fn parse(text: &str) -> Data {
                 name: (*name).to_owned(),
                 home: (*home).to_owned(),
                 network: (*network).to_owned(),
+                timezone: "UTC".to_owned(),
+                timezone_source: "default".to_owned(),
+                hostname: String::new(),
+                hostname_source: "default".to_owned(),
+                mask_host_config: false,
+                mask_host_config_source: "default".to_owned(),
+                hide_cellward: false,
+                hide_cellward_source: "default".to_owned(),
                 color: color_of(color),
                 paths: Vec::new(),
                 folder_rules: Vec::new(),
                 path_sources: HashMap::new(),
                 folder_error: None,
             }),
+            ["container-timezone", of, zone, source] => {
+                if let Some(c) = d.containers.iter_mut().find(|c| c.name == *of) {
+                    c.timezone = (*zone).into();
+                    c.timezone_source = (*source).into();
+                }
+            }
+            ["container-hostname", of, hostname, source] => {
+                if let Some(c) = d.containers.iter_mut().find(|c| c.name == *of) {
+                    c.hostname = (*hostname).into();
+                    c.hostname_source = (*source).into();
+                }
+            }
+            ["container-privacy", of, key, value, source] => {
+                if let Some(c) = d.containers.iter_mut().find(|c| c.name == *of) {
+                    match *key {
+                        "mask-host-config" => {
+                            c.mask_host_config = *value == "1";
+                            c.mask_host_config_source = (*source).into();
+                        }
+                        "hide-cellward" => {
+                            c.hide_cellward = *value == "1";
+                            c.hide_cellward_source = (*source).into();
+                        }
+                        _ => {}
+                    }
+                }
+            }
             ["path-source", of, path, source] => {
                 if let Some(c) = d.containers.iter_mut().find(|c| c.name == *of) {
                     c.path_sources.insert((*path).into(), (*source).into());
@@ -1054,6 +1097,11 @@ enum Msg {
     Select(String),
     Explained(String, Result<String, String>),
     SetNetwork(String),
+    TimezoneEdit(String),
+    TimezoneSave,
+    HostnameEdit(String),
+    HostnameSave,
+    PrivacyToggle(&'static str, bool),
     Switch(bool),
     Stop,
     GrantAsk,
@@ -1169,6 +1217,8 @@ struct Panel {
     /// What each instance sends and receives now, per second.
     rates: HashMap<String, (f64, f64)>,
     selected: Option<String>,
+    timezone_draft: Option<(String, String)>,
+    hostname_draft: Option<(String, String)>,
     folder_draft: Option<(String, String)>,
     folder_browser: Option<(String, Vec<String>, bool)>,
     folder_loading: bool,
@@ -1449,6 +1499,8 @@ impl Panel {
             last: HashMap::new(),
             rates: HashMap::new(),
             selected: None,
+            timezone_draft: None,
+            hostname_draft: None,
             folder_draft: None,
             folder_browser: None,
             folder_loading: false,
@@ -1685,6 +1737,18 @@ impl Panel {
             }
             Msg::Select(name) => {
                 self.selected = Some(name.clone());
+                self.timezone_draft = self
+                    .data
+                    .containers
+                    .iter()
+                    .find(|container| container.name == name)
+                    .map(|container| (name.clone(), container.timezone.clone()));
+                self.hostname_draft = self
+                    .data
+                    .containers
+                    .iter()
+                    .find(|container| container.name == name)
+                    .map(|container| (name.clone(), container.hostname.clone()));
                 self.pending = None;
                 self.said = None;
                 self.explained = None;
@@ -1721,6 +1785,84 @@ impl Panel {
                         to,
                     ])
                 }
+            }
+            Msg::TimezoneEdit(value) => {
+                if let Some((name, zone)) = &mut self.timezone_draft {
+                    if self.selected.as_deref() == Some(name.as_str()) {
+                        *zone = value;
+                    }
+                }
+                Task::none()
+            }
+            Msg::TimezoneSave => {
+                let Some(c) = self.chosen().cloned() else {
+                    return Task::none();
+                };
+                let Some((name, zone)) = self.timezone_draft.clone() else {
+                    return Task::none();
+                };
+                let zone = zone.trim().to_owned();
+                if name != c.name || zone.is_empty() || c.timezone_source == "nix" {
+                    return Task::none();
+                }
+                self.act(vec![
+                    "container".into(),
+                    "set".into(),
+                    c.name,
+                    "timezone".into(),
+                    zone,
+                ])
+            }
+            Msg::HostnameEdit(value) => {
+                if let Some((name, hostname)) = &mut self.hostname_draft {
+                    if self.selected.as_deref() == Some(name.as_str()) {
+                        *hostname = value;
+                    }
+                }
+                Task::none()
+            }
+            Msg::HostnameSave => {
+                let Some(c) = self.chosen().cloned() else {
+                    return Task::none();
+                };
+                let Some((name, hostname)) = self.hostname_draft.clone() else {
+                    return Task::none();
+                };
+                let hostname = hostname.trim().to_owned();
+                if name != c.name || c.hostname_source == "nix" {
+                    return Task::none();
+                }
+                self.act(vec![
+                    "container".into(),
+                    "set".into(),
+                    c.name,
+                    "hostname".into(),
+                    if hostname.is_empty() {
+                        "default".into()
+                    } else {
+                        hostname
+                    },
+                ])
+            }
+            Msg::PrivacyToggle(key, on) => {
+                let Some(c) = self.chosen().cloned() else {
+                    return Task::none();
+                };
+                let source = match key {
+                    "mask-host-config" => &c.mask_host_config_source,
+                    "hide-cellward" => &c.hide_cellward_source,
+                    _ => return Task::none(),
+                };
+                if source == "nix" {
+                    return Task::none();
+                }
+                self.act(vec![
+                    "container".into(),
+                    "set".into(),
+                    c.name,
+                    key.into(),
+                    if on { "on".into() } else { "off".into() },
+                ])
             }
             Msg::Switch(restart) => {
                 let (Some(c), Some(Pending::Switch(to))) =
@@ -2417,9 +2559,9 @@ impl Panel {
             button(text(label).size(15))
                 .padding([6, 14])
                 .style(if self.tab == which {
-                    button::primary
+                    crate::appearance::primary_button
                 } else {
-                    button::secondary
+                    crate::appearance::secondary_button
                 })
                 .on_press(Msg::Tab(which))
         };
@@ -2438,7 +2580,7 @@ impl Panel {
             tab("По умолчанию", Tab::Defaults),
             button(text("Закрыть  Esc").size(14))
                 .padding([6, 14])
-                .style(button::secondary)
+                .style(crate::appearance::secondary_button)
                 .on_press(Msg::Escape),
         ]
         .spacing(8)
@@ -2694,11 +2836,11 @@ impl Panel {
                 .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
                 button(text("Блокировать").size(13))
                     .padding([4, 10])
-                    .style(button::danger)
+                    .style(crate::appearance::danger_button)
                     .on_press(Msg::BlockGo),
                 button(text("Отмена  Esc").size(13))
                     .padding([4, 10])
-                    .style(button::secondary)
+                    .style(crate::appearance::secondary_button)
                     .on_press(Msg::Cancel),
             ]
             .spacing(6)
@@ -2737,7 +2879,7 @@ impl Panel {
             )
             .padding(0)
             .width(Length::Fill)
-            .style(button::text)
+            .style(crate::appearance::text_button)
             .on_press(msg)
             .into(),
             None => row![iced::widget::space().width(Length::Fixed(16.0)), label]
@@ -2750,7 +2892,7 @@ impl Panel {
             tooltip(
                 button(text("⊘").size(14))
                     .padding([0, 8])
-                    .style(button::secondary)
+                    .style(crate::appearance::secondary_button)
                     .on_press_maybe(idle.then(|| Msg::BlockAsk(of.to_owned(), d.target.clone()))),
                 container(text("Блокировать").size(12))
                     .padding([2, 6])
@@ -2838,7 +2980,7 @@ impl Panel {
                     )
                     .padding([3, 4])
                     .width(Length::Fill)
-                    .style(button::text)
+                    .style(crate::appearance::text_button)
                     .on_press(Msg::Fold(g.key.clone())),
                     text(format!("↓ {}", bytes(g.inb)))
                         .size(14)
@@ -2914,7 +3056,7 @@ impl Panel {
                         text("└─").size(14).width(Length::Fixed(44.0)).style(dim),
                         button(text(label).size(13))
                             .padding([1, 6])
-                            .style(button::text)
+                            .style(crate::appearance::text_button)
                             .on_press(Msg::Whole(g.key.clone())),
                     ]
                     .spacing(6)
@@ -2976,7 +3118,7 @@ impl Panel {
             } else {
                 button(text("Разблокировать").size(13))
                     .padding([3, 8])
-                    .style(button::secondary)
+                    .style(crate::appearance::secondary_button)
                     .on_press_maybe(
                         idle.then(|| Msg::Unblock(b.container.clone(), b.target.clone())),
                     )
@@ -3014,9 +3156,9 @@ impl Panel {
                 .width(Length::Fill)
                 .padding([6, 10])
                 .style(if chosen {
-                    button::primary
+                    crate::appearance::primary_button
                 } else {
-                    button::text
+                    crate::appearance::text_button
                 })
                 .on_press(Msg::Select(c.name.clone())),
             );
@@ -3024,7 +3166,7 @@ impl Panel {
         list = list.push(
             button(text("Новый контейнер…").size(13))
                 .padding([4, 10])
-                .style(button::secondary)
+                .style(crate::appearance::secondary_button)
                 .on_press_maybe((!self.busy).then_some(Msg::NewContainerAsk)),
         );
         let left = container(scrollable(list).height(Length::Fill)).width(Length::FillPortion(2));
@@ -3074,9 +3216,9 @@ impl Panel {
                 button(text(label).size(13))
                     .padding([4, 10])
                     .style(if current {
-                        button::primary
+                        crate::appearance::primary_button
                     } else {
-                        button::secondary
+                        crate::appearance::secondary_button
                     })
                     .on_press_maybe(if current {
                         Some(Msg::Nothing)
@@ -3087,6 +3229,90 @@ impl Panel {
         }
         page = page.push(text("Сеть контейнера").size(16));
         page = page.push(nets);
+        page = page.push(text("Часовой пояс внутри контейнера").size(16));
+        let timezone = self
+            .timezone_draft
+            .as_ref()
+            .filter(|(name, _)| name == &c.name)
+            .map(|(_, zone)| zone.as_str())
+            .unwrap_or(c.timezone.as_str());
+        if c.timezone_source == "nix" {
+            page = page.push(text(format!("{timezone} (задано в Nix)")).size(14));
+        } else {
+            page = page.push(
+                row![
+                    text_input("UTC, system или Europe/Kaliningrad", timezone)
+                        .on_input(Msg::TimezoneEdit)
+                        .width(Length::Fill),
+                    button(text("Сохранить").size(13))
+                        .padding([4, 10])
+                        .style(crate::appearance::secondary_button)
+                        .on_press_maybe(
+                            (idle && !timezone.trim().is_empty() && timezone != c.timezone)
+                                .then_some(Msg::TimezoneSave),
+                        ),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
+            page = page.push(
+                text("UTC — всегда UTC; system — пояс хоста; иначе установленная IANA-зона. Изменение действует на следующий запуск/подъём контейнера.")
+                    .size(12)
+                    .style(dim),
+            );
+        }
+        page = page.push(text("Hostname внутри контейнера").size(16));
+        let hostname = self
+            .hostname_draft
+            .as_ref()
+            .filter(|(name, _)| name == &c.name)
+            .map(|(_, hostname)| hostname.as_str())
+            .unwrap_or(c.hostname.as_str());
+        if c.hostname_source == "nix" {
+            page = page.push(text(format!("{hostname} (задано в Nix)")).size(14));
+        } else {
+            page = page.push(
+                row![
+                    text_input("Пусто — hostname хоста", hostname)
+                        .on_input(Msg::HostnameEdit)
+                        .width(Length::Fill),
+                    button(text("Сохранить").size(13))
+                        .padding([4, 10])
+                        .style(crate::appearance::secondary_button)
+                        .on_press_maybe(
+                            (idle && hostname != c.hostname).then_some(Msg::HostnameSave)
+                        ),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
+        }
+        page = page.push(text("Приватность и идентификаторы").size(16));
+        for (key, label, value, source) in [
+            (
+                "mask-host-config",
+                "Скрывать приватную конфигурацию хоста",
+                c.mask_host_config,
+                c.mask_host_config_source.as_str(),
+            ),
+            (
+                "hide-cellward",
+                "Скрывать маркеры Cellward (может отключить вложенные запуски и часть порталов)",
+                c.hide_cellward,
+                c.hide_cellward_source.as_str(),
+            ),
+        ] {
+            let mut toggle = checkbox(value).label(label).size(18);
+            if idle && source != "nix" {
+                toggle = toggle.on_toggle(move |on| Msg::PrivacyToggle(key, on));
+            }
+            page = page.push(toggle);
+        }
+        page = page.push(
+            text("Собственный machine-id и отдельный sysfs уже используются. Маскирование конфигов действует на следующий запуск/подъём; оно не подменяет ответ ядра и не ограничивает весь /nix/store.")
+                .size(12)
+                .style(dim),
+        );
         // Its granted directories.
         if c.home != "main" {
             page = page.push(text("Выданные каталоги").size(16));
@@ -3104,7 +3330,7 @@ impl Panel {
                         text(format!("{path}{term}")).size(13).width(Length::Fill),
                         button(text("Забрать").size(13))
                             .padding([3, 8])
-                            .style(button::secondary)
+                            .style(crate::appearance::secondary_button)
                             .on_press_maybe(idle.then(|| Msg::Revoke(path.clone()))),
                     ]
                     .spacing(8)
@@ -3123,9 +3349,9 @@ impl Panel {
                     choices = choices.push(
                         button(text(label).size(12))
                             .style(if mode == word {
-                                button::primary
+                                crate::appearance::primary_button
                             } else {
-                                button::secondary
+                                crate::appearance::secondary_button
                             })
                             .on_press_maybe(
                                 idle.then(|| Msg::FolderRule(path.clone(), word.into())),
@@ -3138,7 +3364,7 @@ impl Panel {
             page = page.push(
                 button(text("Выдать каталог…").size(13))
                     .padding([4, 10])
-                    .style(button::secondary)
+                    .style(crate::appearance::secondary_button)
                     .on_press_maybe(idle.then_some(Msg::GrantAsk)),
             );
         }
@@ -3148,21 +3374,21 @@ impl Panel {
             acts = acts.push(
                 button(text("Остановить").size(13))
                     .padding([4, 10])
-                    .style(button::secondary)
+                    .style(crate::appearance::secondary_button)
                     .on_press_maybe(idle.then_some(Msg::Stop)),
             );
         }
         acts = acts.push(
             button(text("Объединить с…").size(13))
                 .padding([4, 10])
-                .style(button::secondary)
+                .style(crate::appearance::secondary_button)
                 .on_press_maybe(idle.then_some(Msg::MergeAsk)),
         );
         if c.name != "open" {
             acts = acts.push(
                 button(text("Удалить…").size(13))
                     .padding([4, 10])
-                    .style(button::danger)
+                    .style(crate::appearance::danger_button)
                     .on_press_maybe(idle.then_some(Msg::RemoveAsk)),
             );
         }
@@ -3193,15 +3419,15 @@ impl Panel {
     fn view_pending<'a>(&'a self, c: &'a Cont, pending: &'a Pending) -> Option<Element<'a, Msg>> {
         let cancel = button(text("Отмена  Esc").size(13))
             .padding([4, 10])
-            .style(button::secondary)
+            .style(crate::appearance::secondary_button)
             .on_press(Msg::Cancel);
         let go = |label: String, msg: Msg, danger: bool| {
             button(text(label).size(13))
                 .padding([4, 10])
                 .style(if danger {
-                    button::danger
+                    crate::appearance::danger_button
                 } else {
-                    button::primary
+                    crate::appearance::primary_button
                 })
                 .on_press(msg)
         };
@@ -3334,15 +3560,15 @@ impl Panel {
     fn view_general<'a>(&'a self, pending: &'a Pending) -> Option<Element<'a, Msg>> {
         let cancel = button(text("Отмена  Esc").size(13))
             .padding([4, 10])
-            .style(button::secondary)
+            .style(crate::appearance::secondary_button)
             .on_press(Msg::Cancel);
         let go = |label: &'static str, msg: Option<Msg>, danger: bool| {
             button(text(label).size(13))
                 .padding([4, 10])
                 .style(if danger {
-                    button::danger
+                    crate::appearance::danger_button
                 } else {
-                    button::primary
+                    crate::appearance::primary_button
                 })
                 .on_press_maybe(msg)
         };
@@ -3441,7 +3667,7 @@ impl Panel {
                 let route_kind = |label: &'static str, value: &'static str| {
                     button(text(label).size(13))
                         .padding([4, 10])
-                        .style(if *kind == value { button::primary } else { button::secondary })
+                        .style(if *kind == value { crate::appearance::primary_button } else { crate::appearance::secondary_button })
                         .on_press(Msg::RouteKind(value))
                 };
                 let sources = route_sources(&self.data, kind);
@@ -3506,9 +3732,9 @@ impl Panel {
                     button(text(label).size(13))
                         .padding([4, 10])
                         .style(if *home == which {
-                            button::primary
+                            crate::appearance::primary_button
                         } else {
-                            button::secondary
+                            crate::appearance::secondary_button
                         })
                         .on_press(Msg::NewHome(which))
                 };
@@ -3618,9 +3844,9 @@ impl Panel {
                         .padding([2, 6])
                         .width(Length::Fill)
                         .style(if chosen {
-                            button::primary
+                            crate::appearance::primary_button
                         } else {
-                            button::text
+                            crate::appearance::text_button
                         })
                         .on_press(Msg::SchemePin(r.id.clone())),
                 )
@@ -3750,9 +3976,9 @@ impl Panel {
             button(text(label).size(13))
                 .padding([4, 10])
                 .style(if danger {
-                    button::danger
+                    crate::appearance::danger_button
                 } else {
-                    button::secondary
+                    crate::appearance::secondary_button
                 })
                 .on_press_maybe((idle && some).then_some(msg))
         };
@@ -3841,7 +4067,7 @@ impl Panel {
                 let line = row![
                     button(text(if open { "▾" } else { "▸" }).size(13))
                         .padding([0, 4])
-                        .style(button::text)
+                        .style(crate::appearance::text_button)
                         .on_press(Msg::TaskOpen(t.instance.clone(), t.leaf.clone())),
                     text(format!(
                         "{}{}",
@@ -3863,9 +4089,9 @@ impl Panel {
                         .padding([2, 6])
                         .width(Length::Fill)
                         .style(if chosen {
-                            button::primary
+                            crate::appearance::primary_button
                         } else {
-                            button::text
+                            crate::appearance::text_button
                         })
                         .on_press(Msg::TaskPick(t.instance.clone(), t.leaf.clone())),
                 );
@@ -3918,11 +4144,11 @@ impl Panel {
                     row![
                         button(text("1 · Добавить VPN-узел…").size(13))
                             .padding([4, 10])
-                            .style(button::secondary)
+                            .style(crate::appearance::secondary_button)
                             .on_press_maybe(idle.then_some(Msg::AddNodeAsk)),
                         button(text("2 · Создать маршрут…").size(13))
                             .padding([4, 10])
-                            .style(button::secondary)
+                            .style(crate::appearance::secondary_button)
                             .on_press_maybe((idle && !self.data.nodes.is_empty()).then_some(Msg::AddRouteAsk)),
                     ]
                     .spacing(6),
@@ -3938,11 +4164,11 @@ impl Panel {
                     row![
                         button(text("Включить список маршрутов…").size(13))
                             .padding([4, 10])
-                            .style(button::secondary)
+                            .style(crate::appearance::secondary_button)
                             .on_press_maybe(idle.then_some(Msg::EnableRoutesAsk)),
                         button(text("Добавить прямую VPN-зону (старый режим)…").size(13))
                             .padding([4, 10])
-                            .style(button::secondary)
+                            .style(crate::appearance::secondary_button)
                             .on_press_maybe(idle.then_some(Msg::AddZoneAsk)),
                     ]
                     .spacing(6),
@@ -3958,9 +4184,9 @@ impl Panel {
             button(text(label).size(13))
                 .padding([4, 10])
                 .style(if danger {
-                    button::danger
+                    crate::appearance::danger_button
                 } else {
-                    button::secondary
+                    crate::appearance::secondary_button
                 })
                 .on_press_maybe(idle.then_some(msg))
         };
@@ -4057,7 +4283,7 @@ impl Panel {
                     .size(12)
                 )
                 .padding([2, 6])
-                .style(button::text)
+                .style(crate::appearance::text_button)
                 .on_press(Msg::RouteDetails(n.name.clone()))]
                 .spacing(3);
                 if open {
@@ -4142,9 +4368,9 @@ impl Panel {
                 button(text(label).size(13))
                     .padding([4, 10])
                     .style(if current {
-                        button::primary
+                        crate::appearance::primary_button
                     } else {
-                        button::secondary
+                        crate::appearance::secondary_button
                     })
                     .on_press_maybe(if current {
                         Some(Msg::Nothing)
@@ -4159,7 +4385,7 @@ impl Panel {
         } else if source == "local" {
             block = block.push(
                 button(text("Отменить своё значение · вернуть исходное").size(12))
-                    .style(button::secondary)
+                    .style(crate::appearance::secondary_button)
                     .on_press_maybe(idle.then_some(Msg::ResetSetting(name))),
             );
         } else {
@@ -4333,7 +4559,7 @@ impl Panel {
                     block = block.push(
                         row![
                             button(text(label).size(13))
-                                .style(button::danger)
+                                .style(crate::appearance::danger_button)
                                 .on_press_maybe(
                                     (!self.busy && left.is_zero())
                                         .then(|| Msg::FilesStopConfirm(target.clone()))
@@ -4461,7 +4687,7 @@ impl Panel {
                     text(format!("{name} → {to}")).size(13).width(Length::Fill),
                     button(text("Отменить выбор").size(13))
                         .padding([3, 8])
-                        .style(button::secondary)
+                        .style(crate::appearance::secondary_button)
                         .on_press_maybe(idle.then(|| Msg::Forget(key.clone()))),
                 ]
                 .spacing(8)
@@ -4472,7 +4698,7 @@ impl Panel {
             pins = pins.push(
                 button(text("Забыть у всех…").size(13))
                     .padding([4, 10])
-                    .style(button::danger)
+                    .style(crate::appearance::danger_button)
                     .on_press_maybe(idle.then_some(Msg::ForgetAllAsk)),
             );
         }
@@ -4695,6 +4921,38 @@ mod tests {
                 .path_sources
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn container_timezone_is_read_and_edited_without_losing_the_selection() {
+        let data = parse("container\twork\tprivate\toffline\t789abc\ncontainer-timezone\twork\tEurope/Kaliningrad\tlocal\n");
+        assert_eq!(data.containers[0].timezone, "Europe/Kaliningrad");
+        assert_eq!(data.containers[0].timezone_source, "local");
+        let mut panel = Panel::new(PathBuf::from("/nonexistent"), None, Tab::Containers);
+        panel.data = data;
+        let _ = panel.update(Msg::Select("work".into()));
+        let _ = panel.update(Msg::TimezoneEdit("UTC".into()));
+        assert_eq!(panel.timezone_draft, Some(("work".into(), "UTC".into())));
+        let _ = panel.view();
+        assert!(parse("container\told\tprivate\thost\t789abc\n").containers[0].timezone == "UTC");
+    }
+
+    #[test]
+    fn privacy_controls_follow_the_selected_container() {
+        let data = parse("container\twork\tprivate\toffline\t789abc\ncontainer-hostname\twork\tprivate-box\tlocal\ncontainer-privacy\twork\tmask-host-config\t1\tlocal\ncontainer-privacy\twork\thide-cellward\t1\tnix\n");
+        let c = &data.containers[0];
+        assert_eq!(c.hostname, "private-box");
+        assert!(c.mask_host_config && c.hide_cellward);
+        let mut panel = Panel::new(PathBuf::from("/nonexistent"), None, Tab::Containers);
+        panel.data = data;
+        let _ = panel.update(Msg::Select("work".into()));
+        let _ = panel.update(Msg::HostnameEdit("other-box".into()));
+        assert_eq!(
+            panel.hostname_draft,
+            Some(("work".into(), "other-box".into()))
+        );
+        let _ = panel.update(Msg::PrivacyToggle("mask-host-config", false));
+        let _ = panel.view();
     }
 
     #[test]

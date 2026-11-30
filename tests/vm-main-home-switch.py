@@ -1,6 +1,8 @@
 """Focused VM proof: named home=main, initially network=host, switched live.
 
 The long-running helper writes through its own $HOME after every transition.
+A separate built-in main:host instance goes host → offline → host with the same
+program PID and no persistent network pin.
 UDP senders from old epochs keep running and must stay mute in every later
 network. The only published VPN is vmreal; host is intentionally absent from
 the strict route list, as it is for the frame's reverse-target regression.
@@ -371,6 +373,35 @@ with subtest("main-home switch: host reattaches in a new epoch, old senders stay
     ]
     assert [line.split()[0] for line in markers if line.split()[0] in expected] == expected, markers
     assert len({line.split()[1] for line in markers}) == 1, markers
+
+with subtest("main-home switch: built-in main goes host → offline → host without a restart"):
+    alice(
+        "systemd-run --user --collect --unit=main-home-builtin -E PATH=\"$PATH\" "
+        "cellward run host -- sleep 600"
+    )
+    current = wait_instance(
+        "main:host",
+        lambda i: i["live_switch"]["available"] and i["switch"]["state"] == "idle",
+    )
+    main_pid = alice(
+        "systemctl --user show -p MainPID --value main-home-builtin.service"
+    ).strip()
+    assert main_pid and main_pid != "0", main_pid
+    out = alice("cellward container set main network offline --yes")
+    assert "эпоха 2" in out, out
+    current = wait_instance("main:host", lambda i: i["network"] == "offline")
+    assert (current["epoch"], current["exit"]) == (2, "none"), current
+    assert alice(
+        "systemctl --user show -p MainPID --value main-home-builtin.service"
+    ).strip() == main_pid
+    out = alice("cellward container set main network host --yes")
+    assert "эпоха 3" in out, out
+    current = wait_instance("main:host", lambda i: i["network"] == "host")
+    assert (current["epoch"], current["exit"]) == (3, "through"), current
+    assert alice(
+        "systemctl --user show -p MainPID --value main-home-builtin.service"
+    ).strip() == main_pid
+    alice("systemctl --user stop main-home-builtin.service")
 
 with subtest("main-home switch: preserve evidence"):
     alice("cellward status --json > /tmp/main-home-status.json")

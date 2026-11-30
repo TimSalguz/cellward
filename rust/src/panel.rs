@@ -147,6 +147,41 @@ pub fn data(tools: &Tools) -> String {
             }
         });
         line(&["container", &c.name, home_word(c.home), &network, &shown]);
+        let timezone = c
+            .timezone
+            .as_ref()
+            .map(|zone| zone.value.as_str())
+            .unwrap_or("UTC");
+        let timezone_source = c
+            .timezone
+            .as_ref()
+            .map(|zone| zone.source.as_str())
+            .unwrap_or("default");
+        line(&["container-timezone", &c.name, timezone, timezone_source]);
+        let hostname = c.hostname.as_ref().map(|v| v.value.as_str()).unwrap_or("");
+        let hostname_source = c
+            .hostname
+            .as_ref()
+            .map(|v| v.source.as_str())
+            .unwrap_or("default");
+        line(&["container-hostname", &c.name, hostname, hostname_source]);
+        for (key, setting) in [
+            ("mask-host-config", &c.mask_host_config),
+            ("hide-cellward", &c.hide_cellward),
+        ] {
+            let value = setting.as_ref().is_some_and(|v| v.value);
+            let source = setting
+                .as_ref()
+                .map(|v| v.source.as_str())
+                .unwrap_or("default");
+            line(&[
+                "container-privacy",
+                &c.name,
+                key,
+                if value { "1" } else { "0" },
+                source,
+            ]);
+        }
         for p in &c.paths {
             let path = p.value.to_string_lossy();
             let until = c

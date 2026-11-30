@@ -403,13 +403,10 @@ fn folder_directories(path: &str, hidden: bool) -> Vec<String> {
     dirs
 }
 
-/// Why a container cannot go with this network, if it cannot.
+/// A busy container cannot be split between networks. A binding is changed by the picker after confirmation.
 fn blocked(item: &Item, net: &str, language: Language) -> Option<String> {
     if let Some(zone) = item.busy.as_deref().filter(|z| *z != net) {
         return Some(format!("{} {zone}", tr(language, UiKey::BusyInNetwork)));
-    }
-    if let Some(zone) = item.bound.as_deref().filter(|z| *z != net) {
-        return Some(format!("{} {zone}", tr(language, UiKey::BoundToNetwork)));
     }
     None
 }
@@ -1113,9 +1110,9 @@ impl Window {
             let style = if i == chosen && focused {
                 appearance::primary_button
             } else if i == chosen {
-                button::secondary
+                crate::appearance::secondary_button
             } else {
-                button::text
+                appearance::text_button
             };
             let b = button(text(label).size(14))
                 .width(Length::Fill)
@@ -1175,9 +1172,9 @@ impl Window {
             }
             number += 1;
             let style = match (i == self.entry, *danger) {
-                (true, true) => button::danger,
+                (true, true) => crate::appearance::danger_button,
                 (true, false) => appearance::primary_button,
-                _ => button::text,
+                _ => appearance::text_button,
             };
             let mark = if *danger { "⚠ " } else { "" };
             list = list.push(
@@ -1197,7 +1194,7 @@ impl Window {
                 container(text(wait).size(13)).width(Length::Fill),
                 button(text(tr(self.req.language, UiKey::CloseMenu)).size(14))
                     .padding([6, 14])
-                    .style(button::secondary)
+                    .style(crate::appearance::secondary_button)
                     .on_press(Msg::Cancel)
             ]
             .align_y(Alignment::Center),
@@ -1252,7 +1249,7 @@ impl Window {
                             .size(14)
                     )
                     .style(if unconfined {
-                        button::secondary
+                        crate::appearance::secondary_button
                     } else {
                         appearance::primary_button
                     })
@@ -1263,9 +1260,9 @@ impl Window {
                     })),
                     button(text(self.local("Without isolation", "Без изоляции")).size(14))
                         .style(if unconfined {
-                            button::danger
+                            crate::appearance::danger_button
                         } else {
-                            button::secondary
+                            crate::appearance::secondary_button
                         })
                         .on_press(Msg::Net(open))
                 ]
@@ -1295,7 +1292,7 @@ impl Window {
                     .style(if self.launch_tab == tab {
                         appearance::primary_button
                     } else {
-                        button::secondary
+                        crate::appearance::secondary_button
                     })
                     .on_press(Msg::LaunchTab(tab)),
             );
@@ -1361,7 +1358,7 @@ impl Window {
             .on_press_maybe(self.ready().then_some(Msg::Launch));
         let cancel = button(text(tr(self.req.language, UiKey::Cancel)).size(14))
             .padding([6, 14])
-            .style(button::secondary)
+            .style(crate::appearance::secondary_button)
             .on_press(Msg::Cancel);
         // The name of a new container beside the buttons that start it, at
         // their height: the lists above keep their place.
@@ -1473,7 +1470,7 @@ impl Window {
                     .style(if own == Some(mode) {
                         appearance::primary_button
                     } else {
-                        button::secondary
+                        crate::appearance::secondary_button
                     })
                     .on_press(Msg::PickFolder(path.to_owned(), mode.to_owned())),
             );
@@ -1564,7 +1561,7 @@ impl Window {
                     .style(if home == kind {
                         appearance::primary_button
                     } else {
-                        button::secondary
+                        crate::appearance::secondary_button
                     })
                     .on_press_maybe(file.editable.then(|| Msg::Home(kind.into()))),
             );
@@ -1621,7 +1618,7 @@ impl Window {
                 if let Some(parent) = std::path::Path::new(&self.browse).parent() {
                     browser = browser.push(
                         button(text(".. ↑"))
-                            .style(button::secondary)
+                            .style(crate::appearance::secondary_button)
                             .on_press(Msg::Browse(parent.display().to_string())),
                     );
                 }
@@ -1636,7 +1633,7 @@ impl Window {
                         row![
                             button(text(format!("▸ {name}")).size(13))
                                 .width(Length::Fill)
-                                .style(button::text)
+                                .style(appearance::text_button)
                                 .on_press(Msg::Browse(path.clone())),
                             self.folder_choices(path)
                         ]
@@ -1668,7 +1665,7 @@ impl Window {
                             container(text(path).size(14)).width(Length::Fill),
                             self.folder_choices(path),
                             button(text(self.local("Remove", "Убрать")))
-                                .style(button::secondary)
+                                .style(crate::appearance::secondary_button)
                                 .on_press(Msg::RemoveFolder(i))
                         ]
                         .spacing(8),
@@ -1695,7 +1692,7 @@ impl Window {
             scrollable(offers).height(Length::Fill),
             button(text(tr(self.req.language, UiKey::Back)).size(14))
                 .padding([6, 14])
-                .style(button::secondary)
+                .style(crate::appearance::secondary_button)
                 .on_press(Msg::ShowOffers(false)),
         ]
         .spacing(12)
@@ -1723,7 +1720,7 @@ impl Window {
                     .on_press_maybe(self.armed.then_some(Msg::Launch)),
                 button(text(tr(self.req.language, UiKey::Cancel)).size(14))
                     .padding([6, 14])
-                    .style(button::secondary)
+                    .style(crate::appearance::secondary_button)
                     .on_press(Msg::Cancel)
             ]
             .spacing(10)
@@ -1788,7 +1785,7 @@ impl Window {
                 row![
                     button("Обычное окно")
                         .style(if self.frame_fullscreen_tab {
-                            button::secondary
+                            crate::appearance::secondary_button
                         } else {
                             appearance::primary_button
                         })
@@ -1797,7 +1794,7 @@ impl Window {
                         .style(if self.frame_fullscreen_tab {
                             appearance::primary_button
                         } else {
-                            button::secondary
+                            crate::appearance::secondary_button
                         })
                         .on_press(Msg::FrameTab(true)),
                 ]
@@ -1818,12 +1815,12 @@ impl Window {
             for (choice_at, (value, label)) in perm.choices.iter().enumerate() {
                 let style = if *value == now {
                     if fixed {
-                        button::secondary
+                        crate::appearance::secondary_button
                     } else {
                         appearance::primary_button
                     }
                 } else {
-                    button::text
+                    appearance::text_button
                 };
                 choices = choices.push(
                     button(text(label.as_str()).size(12))
@@ -2272,31 +2269,20 @@ mod tests {
     }
 
     #[test]
-    fn network_changes_never_leave_an_incompatible_container_selected() {
+    fn a_bound_container_can_be_rebound_but_a_busy_one_cannot_be_split() {
         let request = "net\toffline\tOffline\tselected\nnet\tnl\tVPN nl\t\n\
                        container\tbound\tBound to nl\tbound=nl,selected\n\
-                       container\tfree\tFree\t\n";
+                       container\tbusy\tBusy in nl\tbusy=nl\n";
         let mut w = Window::new(parse_request(request));
-        assert_eq!(w.container, 1);
+        assert_eq!(w.container, 0);
         assert!(w.ready());
         let _ = w.update(Msg::Net(1));
-        assert_eq!(w.container, 1, "a valid choice is preserved");
+        let _ = w.update(Msg::Net(0));
         assert!(w.ready());
         let _ = w.update(Msg::Container(0));
-        let _ = w.update(Msg::Net(0));
-        assert_eq!(w.container, 1);
-        w.pane = Pane::Net;
-        w.step(1);
-        assert_eq!(w.net, 1);
-        assert_eq!(w.container, 1);
-        w.pane = Pane::Container;
-        let _ = w.update(Msg::Container(0));
-        w.pane = Pane::Net;
-        w.step(-1);
-        assert_eq!(w.container, 1);
-        w.pane = Pane::Container;
-        let _ = w.update(Msg::Container(0));
-        assert_eq!(w.container, 1, "a blocked row cannot be clicked");
+        assert_eq!(w.container, 0, "a bound row is a deliberate rebind");
+        let busy = w.req.containers[1].clone();
+        assert!(blocked(&busy, "offline", Language::English).is_some());
     }
 
     #[test]

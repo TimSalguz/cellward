@@ -689,6 +689,35 @@ fi
 [ -e "$FSMARKER" ] || fail "маркер пропал из настоящего дома"
 echo "ok: дом внутри пуст, наружу не видно ничего"
 
+step "Песочница ФС: hostname и скрытые конфиги работают и на симлинках /etc"
+CONFIG_REAL=$(readlink -f /etc/nixos-config 2>/dev/null || true)
+IPSEC_REAL=$(readlink -f /etc/ipsec.secrets 2>/dev/null || true)
+fsout=$(env -u WAYLAND_DISPLAY -u DISPLAY \
+  CW_TEST_CONFIG_REAL="$CONFIG_REAL" CW_TEST_IPSEC_REAL="$IPSEC_REAL" "$FSCORE" fs-sandbox \
+  --bwrap "$FSBWRAP" --dbus-proxy /nonexistent/xdg-dbus-proxy \
+  --kdialog /nonexistent/kdialog --xwayland /nonexistent/xwayland-satellite \
+  --hostname privacy-box --mask-host-config on --hide-cellward on \
+  privacy-smoke -- "$FSSH" -c '
+    [ "$(cat /proc/sys/kernel/hostname)" = privacy-box ] || echo HOSTNAME-BAD
+    for p in /etc/nixos /etc/nixos-config /etc/sops /etc/vpn-zones; do
+      [ ! -e "$p" ] && continue
+      [ -d "$p" ] || { echo "NOT-DIR:$p"; continue; }
+      [ -z "$("$1" -A "$p")" ] || echo "NOT-EMPTY:$p"
+    done
+    [ ! -s /etc/ipsec.secrets ] || echo IPSEC-VISIBLE
+    [ -z "$CW_TEST_CONFIG_REAL" ] || [ -z "$("$1" -A "$CW_TEST_CONFIG_REAL")" ] || echo TARGET-VISIBLE
+    [ -z "$CW_TEST_IPSEC_REAL" ] || [ ! -s "$CW_TEST_IPSEC_REAL" ] || echo TARGET-VISIBLE
+    [ -z "${VPN_ZONE_CURRENT+x}" ] || echo ZONE-MARKER
+    [ -z "${VPN_ZONE_TOOLS+x}" ] || echo TOOLS-MARKER
+    [ -z "${FLATPAK_ID+x}" ] || echo FLATPAK-MARKER
+    exit 0
+  ' sh "$FSCOREUTILS/ls") || fail "приватная песочница не запустилась"
+echo "${fsout:-<пусто>}"
+if echo "$fsout" | grep -qE '^(HOSTNAME-BAD|NOT-DIR:|NOT-EMPTY:|IPSEC-VISIBLE|TARGET-VISIBLE|ZONE-MARKER|TOOLS-MARKER|FLATPAK-MARKER)'; then
+  fail "настройки приватности не применились"
+fi
+echo "ok: hostname свой, конфиги пусты, маркеры окружения скрыты"
+
 step "Песочница ФС: доступы записаны пустыми, диалог не показывался"
 [ -f "$FSPERMS" ] || fail "файл доступов $FSPERMS не создан"
 [ ! -s "$FSPERMS" ] || fail "без графики доступов быть не должно, а там: $(cat "$FSPERMS")"

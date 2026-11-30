@@ -589,6 +589,10 @@ let
         "home = ${homeKind c.home}"
       ]
       ++ lib.optional (c.network != null) "network = ${c.network}"
+      ++ lib.optional (c.timezone != null) "timezone = ${c.timezone}"
+      ++ lib.optional (c.hostname != null) "hostname = ${c.hostname}"
+      ++ lib.optional (c.maskHostConfig != null) "mask_host_config = ${lib.boolToString c.maskHostConfig}"
+      ++ lib.optional (c.hideCellward != null) "hide_cellward = ${lib.boolToString c.hideCellward}"
       ++ map (app: "app = ${app}") c.apps
       ++ lib.optional (c.trust.certificates != [ ]) "trust = ${trustDir name c.trust.certificates}"
       ++ map (path: "path = ${path}") c.permissions.paths
@@ -660,6 +664,28 @@ let
         default = null;
         example = "offline";
         description = "Сеть контейнера: имя сети с VPN, host (сеть хоста без VPN, контейнер со своими настройками), unconfined (без изоляции и без VPN: у программы всё, что у хоста; прежнее имя direct тоже принимается) или offline. Запуск в другой сети — отказ. null — сеть не задана в Nix и меняется локально (`cellward container set`).";
+      };
+      timezone = lib.mkOption {
+        type = lib.types.nullOr (lib.types.strMatching "[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*");
+        default = null;
+        example = "Europe/Kaliningrad";
+        description = "Часовой пояс контейнера: установленная IANA-зона (например Europe/Kaliningrad), UTC или system — как у хоста. Меняет /etc/localtime, /etc/timezone и TZ только внутри контейнера; часы и пояс хоста не меняются. null — не задавать из Nix (локально cellward container set <имя> timezone <зона>, иначе UTC).";
+      };
+      hostname = lib.mkOption {
+        type = lib.types.nullOr (lib.types.strMatching "[A-Za-z0-9.-]+");
+        default = null;
+        example = "private-box";
+        description = "Собственный hostname в UTS namespace контейнера: латиница, цифры, дефисы и точки. null — не задавать из Nix (иначе hostname хоста; локально cellward container set <имя> hostname <имя>).";
+      };
+      maskHostConfig = lib.mkOption {
+        type = lib.types.nullOr lib.types.bool;
+        default = null;
+        description = "Скрывать известные приватные конфиги хоста (в том числе /etc/nixos-config, /etc/sops и содержимое /etc/ipsec.secrets) пустыми mount points. Не подмена ядра и не ограничение всего /nix/store. Действует со следующего запуска/подъёма; null — не задавать из Nix.";
+      };
+      hideCellward = lib.mkOption {
+        type = lib.types.nullOr lib.types.bool;
+        default = null;
+        description = "Скрывать маркеры Cellward из окружения и его известные конфиги (/etc/vpn-zones и связанные). Может отключить вложенные запуски и часть порталов; это не делает присутствие кода и инструментов неузнаваемым. null — не задавать из Nix.";
       };
       apps = lib.mkOption {
         type = lib.types.listOf lib.types.str;

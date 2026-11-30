@@ -262,6 +262,12 @@ pub struct Container {
     pub screencast: Option<Sourced<crate::microphone::Setting>>,
     /// Its IANA timezone; `system` inherits the host's, none means UTC.
     pub timezone: Option<Sourced<String>>,
+    /// A hostname of its own UTS namespace, if set.
+    pub hostname: Option<Sourced<String>>,
+    /// Hide known host configuration paths from the program.
+    pub mask_host_config: Option<Sourced<bool>>,
+    /// Remove Cellward's environment markers and configuration.
+    pub hide_cellward: Option<Sourced<bool>>,
     /// How its programs see the host's cameras (`crate::camera::Mode`);
     /// none of its own is the template's.
     pub camera: Option<Sourced<crate::camera::Mode>>,
@@ -1675,6 +1681,54 @@ pub fn set_timezone(tools: &Tools, selector: &str, value: Option<&str>) -> Resul
     write_key(&container.policy.join(FILE), "timezone", value, true)
 }
 
+pub fn valid_hostname(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 253
+        && name.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
+pub fn hostname_for(config: &Path, name: &str) -> Option<std::ffi::OsString> {
+    match own_value_in(config, name, "hostname") {
+        Ok(Some((word, _))) if valid_hostname(&word) => Some(word.into()),
+        _ => None,
+    }
+}
+
+pub fn set_hostname(tools: &Tools, selector: &str, value: Option<&str>) -> Result<(), String> {
+    open_refusal(selector)?;
+    if value.is_some_and(|name| !valid_hostname(name)) {
+        return Err("hostname: латиница, цифры, дефисы и точки; без пустых частей".into());
+    }
+    let container = load(tools, selector).ok_or_else(|| format!("контейнера {selector} нет"))?;
+    write_key(&container.policy.join(FILE), "hostname", value, true)
+}
+
+pub fn privacy_flag_for(config: &Path, name: &str, key: &str) -> bool {
+    own_flag_in(config, name, key).is_some_and(|(value, _)| value)
+}
+
+pub fn set_privacy_flag(tools: &Tools, selector: &str, key: &str, on: bool) -> Result<(), String> {
+    open_refusal(selector)?;
+    if !matches!(key, "mask_host_config" | "hide_cellward") {
+        return Err(format!("неизвестная настройка приватности {key}"));
+    }
+    let container = load(tools, selector).ok_or_else(|| format!("контейнера {selector} нет"))?;
+    write_key(
+        &container.policy.join(FILE),
+        key,
+        Some(if on { "true" } else { "false" }),
+        true,
+    )
+}
+
 /// A container's own on/off `key` and where it is from ([`own_value_in`]):
 /// `true`/`on` is on, anything else off — and a file that cannot be read is
 /// off, where it is.
@@ -2061,6 +2115,14 @@ fn load_quiet(tools: &Tools, selector: &str) -> Option<Container> {
         timezone: own_value_in(&tools.config, name, "timezone")
             .ok()
             .flatten()
+            .map(|(value, source)| Sourced { value, source }),
+        hostname: own_value_in(&tools.config, name, "hostname")
+            .ok()
+            .flatten()
+            .map(|(value, source)| Sourced { value, source }),
+        mask_host_config: own_flag_in(&tools.config, name, "mask_host_config")
+            .map(|(value, source)| Sourced { value, source }),
+        hide_cellward: own_flag_in(&tools.config, name, "hide_cellward")
             .map(|(value, source)| Sourced { value, source }),
         camera,
         devices,
@@ -3801,6 +3863,26 @@ mod tests {
     }
 
     #[test]
+    fn privacy_identity_settings_are_validated_and_persistent() {
+        let t = Tmp::new("privacy-identity");
+        let tools = tools_in(&t.0);
+        create(&tools, "work", Home::Private).unwrap();
+        set_hostname(&tools, "work", Some("private-box")).unwrap();
+        assert_eq!(
+            hostname_for(&tools.config, "work"),
+            Some("private-box".into())
+        );
+        for bad in ["", "-bad", "bad-", "bad..name", "bad/name"] {
+            assert!(set_hostname(&tools, "work", Some(bad)).is_err(), "{bad}");
+        }
+        set_privacy_flag(&tools, "work", "mask_host_config", true).unwrap();
+        set_privacy_flag(&tools, "work", "hide_cellward", true).unwrap();
+        let c = load(&tools, "work").unwrap();
+        assert!(c.mask_host_config.unwrap().value);
+        assert!(c.hide_cellward.unwrap().value);
+    }
+
+    #[test]
     fn a_container_has_a_frame_colour_of_its_own() {
         let t = Tmp::new("colour");
         let tools = tools_in(&t.0);
@@ -4074,6 +4156,9 @@ mod tests {
             microphone: None,
             screencast: None,
             timezone: None,
+            hostname: None,
+            mask_host_config: None,
+            hide_cellward: None,
             camera: None,
             devices: Vec::new(),
             links: Vec::new(),

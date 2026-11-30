@@ -10,6 +10,7 @@
 //! move⇥<from>⇥<id>⇥<to>                       ok⇥<new id>
 //! favorite⇥<history>⇥<id>                    ok⇥<favorite id>
 //! secret⇥<history>⇥<id>⇥<label>             ok⇥<secret id>; source removed
+//! secret-add⇥<history>⇥<label>⇥<text>       ok⇥<secret id>; new encrypted password
 //! secret-edit⇥<history>⇥<id>⇥<label>⇥<text>  ok⇥<replacement id>; empty text keeps the password
 //! secret-move⇥<from>⇥<id>⇥<to>             ok⇥<target id>; secret-only transfer, source removed
 //! search/get/delete/select with `@favorites:<history>` address that

@@ -197,11 +197,37 @@ fn readable_text(background: iced::Color, preferred: iced::Color) -> iced::Color
     }
 }
 
+fn rounded_button(mut style: iced::widget::button::Style) -> iced::widget::button::Style {
+    style.border.radius = 10.0.into();
+    style
+}
+
+pub fn secondary_button(
+    theme: &Theme,
+    status: iced::widget::button::Status,
+) -> iced::widget::button::Style {
+    rounded_button(iced::widget::button::secondary(theme, status))
+}
+
+pub fn danger_button(
+    theme: &Theme,
+    status: iced::widget::button::Status,
+) -> iced::widget::button::Style {
+    rounded_button(iced::widget::button::danger(theme, status))
+}
+
+pub fn text_button(
+    theme: &Theme,
+    status: iced::widget::button::Status,
+) -> iced::widget::button::Style {
+    rounded_button(iced::widget::button::text(theme, status))
+}
+
 pub fn primary_button(
     theme: &Theme,
     status: iced::widget::button::Status,
 ) -> iced::widget::button::Style {
-    let style = iced::widget::button::primary(theme, status);
+    let style = rounded_button(iced::widget::button::primary(theme, status));
     let palette = theme.extended_palette();
     let background = if status == iced::widget::button::Status::Disabled {
         palette.background.strong.color
@@ -369,6 +395,20 @@ mod tests {
                     choice.label()
                 );
             }
+        }
+    }
+
+    #[test]
+    fn every_button_kind_uses_the_common_corner_radius() {
+        let theme = Theme::Dark;
+        let status = iced::widget::button::Status::Active;
+        for style in [
+            primary_button(&theme, status),
+            secondary_button(&theme, status),
+            danger_button(&theme, status),
+            text_button(&theme, status),
+        ] {
+            assert_eq!(style.border.radius, 10.0.into());
         }
     }
 

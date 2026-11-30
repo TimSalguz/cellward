@@ -247,6 +247,15 @@ pub fn secret_request(history: &str, id: u64, label: &str) -> String {
     format!("secret\t{}\t{id}\t{}", encode(history), encode(label))
 }
 
+pub fn add_secret_request(history: &str, label: &str, text: &str) -> String {
+    format!(
+        "secret-add\t{}\t{}\t{}",
+        encode(history),
+        encode(label),
+        encode(text)
+    )
+}
+
 pub fn edit_secret_request(history: &str, id: u64, label: &str, text: &str) -> String {
     format!(
         "secret-edit\t{}\t{id}\t{}\t{}",

@@ -249,8 +249,10 @@ The list hides its contents. Explicit paste from a launch, or confirmed copy
 from the host manager, uses the selected private or host selection. Character
 typing is a separate action that does not change a clipboard. Text search and ordinary cross-buffer moves of
 passwords are disabled.
-"Edit…" changes the label and optionally the password without revealing the
-current contents. An empty new-password field keeps the previous text.
+"Add password" creates an encrypted entry directly in the selected buffer,
+without putting it into ordinary history first. Matching plaintext is removed
+from that buffer's history and favourites. "Edit…" changes the label and
+optionally the password without revealing the current contents. An empty new-password field keeps the previous text.
 Copy/paste timestamps are preserved, and matching ordinary copies of the
 new password are removed from this buffer as well.
 "Transfer password…" requires a destination and separate confirmation. The
@@ -369,7 +371,8 @@ there in the window.
   a day, at an hour, around a date.
 - **The window.** Opened from the frame (📋) or a key, on the container of the
   window it belongs to: the history as a messenger shows its messages, newest
-  at the bottom, images inline, a date between days; Enter pastes into the
+  at the bottom, images inline, a date between days; clicking a date jumps to
+  that day's first copy without filtering the history; Enter pastes into the
   program (the daemon sets both selections with a mark of its own, which it
   does not keep again; the launch's proxy presses Shift+Insert in that
   program's connection once the program has the selection and the focus —

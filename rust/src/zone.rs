@@ -3001,8 +3001,8 @@ struct Epochs {
     /// Its current epoch; `None`: no delegated cgroup of its unit's (a keeper
     /// run by hand) — no epochs and no live switch.
     now: Option<crate::epoch::Epoch>,
-    /// A named container's instance: one that may change its network. Not
-    /// `<c>:<net>`, `main:<net>` or a throwaway (P7 of the design).
+    /// A named container's instance or the built-in real home may change its
+    /// network. Another per-network `<c>:<net>` and a throwaway may not.
     kind_ok: bool,
     /// What its start found: its cgroup, nft's `socket cgroupv2` and the
     /// kernel's `SOCK_DESTROY` in its namespace — or the first that failed.
@@ -3083,7 +3083,7 @@ impl Epochs {
         let mut epochs = Self {
             dir,
             now,
-            kind_ok: !id.contains(':'),
+            kind_ok: crate::switch::switchable_identity(id),
             found,
             noted: None,
             outside: 0,
@@ -4064,7 +4064,7 @@ impl Transport {
             declared: container
                 .as_deref()
                 .is_some_and(|c| crate::container::network_declared_in(&self.config, c)),
-            named: !self.id.contains(':'),
+            named: crate::switch::switchable_identity(&self.id),
             live: self.epochs.noted.as_ref(),
             outside: self.epochs.outside,
             locked: from != OFFLINE
@@ -4142,7 +4142,13 @@ impl Transport {
             container,
             from,
             to,
-            |name, network| crate::container::write_network_in(&self.config, name, network),
+            |name, network| {
+                if name == crate::container::MAIN_RECORD {
+                    Ok(())
+                } else {
+                    crate::container::write_network_in(&self.config, name, network)
+                }
+            },
             |name, from, to| {
                 crate::registry::retarget(&self.state.join(".running").join(name), from, to)
                     .map(|_| ())

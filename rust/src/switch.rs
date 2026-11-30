@@ -51,8 +51,8 @@ pub struct Facts<'a> {
     pub from_host: bool,
     /// P2: the container's network is declared in Nix.
     pub declared: bool,
-    /// P7: a named container's instance — not `<c>:<net>`, `main:<net>` or a
-    /// throwaway.
+    /// P7: a named container's instance or the built-in real home's
+    /// `main:<network>`; not another per-network `<c>:<net>` or a throwaway.
     pub named: bool,
     /// P8, P4: the keeper's note ([`crate::epoch::LIVE_SWITCH`]); `None` for
     /// an instance of a previous build.
@@ -78,6 +78,10 @@ pub struct Facts<'a> {
     pub target_locked: bool,
     /// P10: the instance came up hermetic (its note says so).
     pub hermetic: bool,
+}
+
+pub fn switchable_identity(id: &str) -> bool {
+    !id.contains(':') || id.starts_with("main:")
 }
 
 /// Why a switch was refused: a word for the journal and the command line,
@@ -129,7 +133,7 @@ pub fn refusal(f: &Facts<'_>) -> Option<Refusal> {
     if !f.named {
         return refused(
             "kind",
-            "экземпляр на одну сеть (настоящий дом с выбором сети, разовый контейнер, \
+            "экземпляр на одну сеть (контейнер с выбором сети, разовый контейнер, \
              временный слой) сеть не меняет",
         );
     }
@@ -393,6 +397,16 @@ mod tests {
             wider: &[],
             target_locked: false,
             hermetic: true,
+        }
+    }
+
+    #[test]
+    fn the_real_home_is_switchable_without_opening_other_per_network_instances() {
+        for id in ["work", "main:host", "main:nl"] {
+            assert!(switchable_identity(id), "{id}");
+        }
+        for id in ["work:nl", "mainask:host", "tmp:host"] {
+            assert!(!switchable_identity(id), "{id}");
         }
     }
 

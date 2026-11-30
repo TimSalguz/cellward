@@ -241,6 +241,9 @@ pub struct Args {
     pub trust_extra: Vec<PathBuf>,
     /// The container's IANA timezone; `None` inherits the host's.
     pub timezone: Option<OsString>,
+    pub hostname: Option<OsString>,
+    pub mask_host_config: bool,
+    pub hide_cellward: bool,
     /// The program and its arguments.
     pub cmd: Vec<OsString>,
 }
@@ -305,10 +308,28 @@ impl Args {
         let mut all_devices = false;
         let mut registered = None;
         let mut timezone = None;
+        let mut hostname = None;
+        let mut mask_host_config = false;
+        let mut hide_cellward = false;
         while let Some(flag) = positional.first() {
             if flag == "--timezone" {
                 timezone = Some(positional.get(1).ok_or(ArgError::MissingArguments)?.clone());
                 positional = positional.get(2..).unwrap_or(&[]);
+                continue;
+            }
+            if flag == "--hostname" {
+                hostname = positional.get(1).filter(|value| !value.is_empty()).cloned();
+                positional = positional.get(2..).unwrap_or(&[]);
+                continue;
+            }
+            if flag == "--mask-host-config" {
+                mask_host_config = true;
+                positional = &positional[1..];
+                continue;
+            }
+            if flag == "--hide-cellward" {
+                hide_cellward = true;
+                positional = &positional[1..];
                 continue;
             }
             if flag == "--home-shared" {
@@ -447,6 +468,9 @@ impl Args {
             home_shared,
             trust_extra,
             timezone,
+            hostname,
+            mask_host_config,
+            hide_cellward,
             cmd,
         })
     }
@@ -712,6 +736,88 @@ fn cover_timezone(zone: &OsStr) -> Result<(), String> {
         .and_then(|()| crate::sys::remount_read_only(Path::new("/etc/timezone")));
         let _ = fs::remove_dir_all(&dir);
         result.map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn apply_privacy(args: &Args) -> Result<(), String> {
+    if let Some(hostname) = &args.hostname {
+        let text = hostname.to_str().ok_or("hostname is not UTF-8")?;
+        if !crate::container::valid_hostname(text) {
+            return Err("invalid hostname".into());
+        }
+        // SAFETY: creating the UTS namespace first makes this setting local.
+        if unsafe { libc::unshare(libc::CLONE_NEWUTS) } != 0 {
+            return Err(format!(
+                "cannot unshare UTS: {}",
+                io::Error::last_os_error()
+            ));
+        }
+        let name = std::ffi::CString::new(text).map_err(|_| "invalid hostname")?;
+        // SAFETY: the NUL-terminated name and its length live for the call.
+        if unsafe { libc::sethostname(name.as_ptr(), name.as_bytes().len()) } != 0 {
+            return Err(format!(
+                "cannot set hostname: {}",
+                io::Error::last_os_error()
+            ));
+        }
+        std::env::set_var("HOSTNAME", text);
+        let path = Path::new("/etc/hostname");
+        if path.exists() {
+            let dir =
+                std::env::temp_dir().join(format!("cellward-hostname-{}", std::process::id()));
+            fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            let file = dir.join("hostname");
+            fs::write(&file, format!("{text}\n")).map_err(|e| e.to_string())?;
+            let result = crate::sys::mount(file.as_os_str(), path, "", libc::MS_BIND, "")
+                .and_then(|()| crate::sys::remount_read_only(path));
+            let _ = fs::remove_dir_all(&dir);
+            result.map_err(|e| format!("cannot set {}: {e}", path.display()))?;
+        }
+    }
+    if args.mask_host_config || args.hide_cellward {
+        for path in ["/etc/nixos", "/etc/nixos-config", "/etc/sops"] {
+            let path = Path::new(path);
+            if !path.exists() {
+                continue;
+            }
+            crate::sys::mount(std::ffi::OsStr::new("none"), path, "tmpfs", 0, "")
+                .map_err(|e| format!("cannot mask {}: {e}", path.display()))?;
+        }
+        let path = Path::new("/etc/ipsec.secrets");
+        if path.exists() {
+            crate::sys::mount(
+                Path::new("/dev/null").as_os_str(),
+                path,
+                "",
+                libc::MS_BIND,
+                "",
+            )
+            .and_then(|()| crate::sys::remount_read_only(path))
+            .map_err(|e| format!("cannot mask {}: {e}", path.display()))?;
+        }
+    }
+    if args.hide_cellward {
+        for path in ["/etc/vpn-zones", "/etc/nix-cm", "/etc/stillconf"] {
+            let path = Path::new(path);
+            if path.exists() {
+                crate::sys::mount(std::ffi::OsStr::new("none"), path, "tmpfs", 0, "")
+                    .map_err(|e| format!("cannot mask {}: {e}", path.display()))?;
+            }
+        }
+        for name in [
+            "FLATPAK_ID",
+            "VPN_ZONE_APPID",
+            "VPN_ZONE_COMPOSITOR",
+            "VPN_ZONE_CURRENT",
+            "VPN_ZONE_TOOLS",
+            "VPN_ZONE_EXPECT_NETNS",
+            "VPN_ZONE_EXPECT_PIDNS",
+            "VPN_ZONE_STATUS_FD",
+            "VPN_ZONE_CAMERA_FD",
+        ] {
+            std::env::remove_var(name);
+        }
     }
     Ok(())
 }
@@ -1680,6 +1786,11 @@ pub fn run(args: Args) -> u8 {
         if zone != "system" {
             std::env::set_var("TZ", zone);
         }
+    }
+
+    if let Err(e) = apply_privacy(&args) {
+        eprintln!("profile-run: cannot apply the privacy settings: {e}");
+        return EXIT_NOT_STARTED;
     }
 
     // Nothing below this line needs privileges.

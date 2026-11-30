@@ -962,8 +962,8 @@ pub struct ProfileRow {
     pub name: String,
     pub busy_in: String,
     pub main: bool,
-    /// The network the container is bound to, empty when it has none yet:
-    /// the window does not offer it with another.
+    /// The network the container is bound to, empty when it has none yet.
+    /// Choosing another asks before changing the binding.
     pub bound: String,
     /// The programs open in it now, by their names for a person.
     pub open: Vec<String>,
@@ -3557,6 +3557,73 @@ fn launch(
 /// the person is told. A window of its own:
 /// the picker leaves, and the program goes on without it. No proxy on the
 /// way (no word to come): the picker leaves, and learns nothing.
+fn rebind_for_launch(tools: &Tools, container: &Container, zone: &str, label: &str) -> bool {
+    if container.is_throwaway_container()
+        || (container.profile.is_empty() && container.sandbox.is_empty())
+    {
+        return true;
+    }
+    let selector = container.selector();
+    let Some(record) = crate::container::load(tools, &selector) else {
+        return true;
+    };
+    let crate::container::Network::Named(from) = &record.network.value else {
+        return true;
+    };
+    let to = launch::network_name(zone);
+    if from == to || to == launch::UNCONFINED {
+        return true;
+    }
+    if record.network.source == crate::container::Source::Nix {
+        let why = format!(
+            "сеть контейнера «{}» задана в Nix ({from}) — меняется там",
+            record.name
+        );
+        eprintln!("vpn-zone-pick: {why}");
+        let _ = window::navigation_question(
+            &tools.window,
+            "Запуск остановлен",
+            &why,
+            &[("close", "Закрыть", false)],
+        );
+        return false;
+    }
+    let answers = [
+        ("change", "Сменить привязку и запустить", false),
+        ("cancel", "Отмена", false),
+    ];
+    let text = format!(
+        "Контейнер «{}» привязан к сети «{from}». Сменить привязку на «{to}» и запустить там «{label}»? Это изменит сеть всех его последующих запусков.",
+        record.name
+    );
+    if !matches!(
+        window::question(&tools.window, "Смена сети контейнера", &text, None, &answers, None),
+        window::Asked::Chose(tag) if tag == "change"
+    ) {
+        return false;
+    }
+    match crate::container::set_network(
+        tools,
+        &record.name,
+        &crate::container::Network::Named(to.to_owned()),
+    ) {
+        Ok(()) => true,
+        Err(why) => {
+            eprintln!(
+                "vpn-zone-pick: сеть контейнера «{}» не изменена: {why}",
+                record.name
+            );
+            let _ = window::navigation_question(
+                &tools.window,
+                "Сеть не изменена",
+                &why,
+                &[("close", "Закрыть", false)],
+            );
+            false
+        }
+    }
+}
+
 fn launch_asked(
     tools: &Tools,
     key: &str,
@@ -3566,6 +3633,9 @@ fn launch_asked(
     cmd: &[OsString],
     memory: &Memory,
 ) -> ExitCode {
+    if !rebind_for_launch(tools, container, zone_choice, label) {
+        return ExitCode::SUCCESS;
+    }
     // The real home in a network it has not gone out to: asked first.
     let zone_choice = match real_home_network(tools, key, label, zone_choice, container) {
         Some(zone) => zone,

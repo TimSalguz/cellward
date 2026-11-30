@@ -6,6 +6,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
 ## [Unreleased]
 
 ### Added
+- Containers expose IANA timezone, hostname (including `/etc/hostname` and
+  `HOSTNAME`), host-config masking and Cellward-marker hiding in Nix, CLI and the
+  GUI. Masking covers canonical symlink targets too; it does not claim a VM,
+  a spoofed kernel or a restricted `/nix/store`.
+- Passwords can be added directly to the selected buffer's encrypted shelf,
+  edited without revealing the old value, moved and copied with confirmation.
+- Clipboard calendar dates jump to that day in the unified history. Bound idle
+  containers can deliberately change network after confirmation; main-home
+  instances can live-switch without changing their stable ids.
 - Launches and containers can be marked as automation: their selections stay
   local instead of replacing the latest user-copy candidate for cross-container paste.
 - Cross-container paste confirmation renders a bounded PNG preview from an
@@ -26,6 +35,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
   without granting capture to apps.
 
 ### Fixed
+- Frame corners no longer enter desynchronized mode on scale changes; they are
+  applied with the root window's next commit. GUI button styles share 10 px radii.
 - Dim the target and block its pointer/keyboard input during character typing,
   while Cellward's synthetic events continue and the original keymap is restored.
 - Keep the Nix daemon's resolver bound on `/etc/resolv.conf` itself rather than at

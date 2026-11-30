@@ -225,6 +225,7 @@ pub enum Msg {
         result: Result<Vec<Entry>, String>,
     },
     Scrolled(Viewport),
+    GoToDate(i64),
     Words(String),
     Rested(u64),
     Select(usize),
@@ -252,9 +253,11 @@ pub enum Msg {
     CopySecretAsk(u64),
     CopySecretYes(u64),
     CopiedSecret(ClipboardTarget, Result<String, String>),
+    AddSecretAsk,
     EditSecret(u64),
     EditedLabel(String),
     EditedPassword(String),
+    SaveNewSecret,
     SaveSecret(u64),
     SavedSecret(String, Result<String, String>),
     TransferSecret(u64, String),
@@ -374,6 +377,7 @@ pub struct Clip {
     /// The typing's: a rest of an older one asks nothing.
     typed: u64,
     selected: Option<usize>,
+    date_target: Option<i64>,
     words: String,
     kinds: [bool; 3],
     dates: Dates,
@@ -393,6 +397,7 @@ pub struct Clip {
     secret_label: String,
     copying: Option<(u64, ClipboardTarget)>,
     copying_secret: Option<(u64, ClipboardTarget)>,
+    adding_secret: bool,
     editing_secret: Option<u64>,
     edited_label: String,
     edited_password: String,
@@ -614,6 +619,7 @@ impl Clip {
     }
 
     fn clear_secret_editor(&mut self) {
+        self.adding_secret = false;
         self.editing_secret = None;
         self.edited_label.clear();
         self.edited_password.clear();
@@ -680,6 +686,7 @@ impl Clip {
             gen: 0,
             typed: 0,
             selected: None,
+            date_target: None,
             words: String::new(),
             kinds: [false; 3],
             dates: Dates::default(),
@@ -696,6 +703,7 @@ impl Clip {
             secret_label: String::new(),
             copying: None,
             copying_secret: None,
+            adding_secret: false,
             editing_secret: None,
             edited_label: String::new(),
             edited_password: String::new(),
@@ -788,6 +796,7 @@ impl Clip {
     fn search(&mut self) -> Task<Msg> {
         self.gen += 1;
         self.loading = false;
+        self.date_target = None;
         self.load(false)
     }
 
@@ -799,6 +808,7 @@ impl Clip {
             || self.secreting.is_some()
             || self.copying.is_some()
             || self.copying_secret.is_some()
+            || self.adding_secret
             || self.editing_secret.is_some()
             || self.transferring_secret.is_some()
     }
@@ -1115,6 +1125,26 @@ impl Clip {
         )
     }
 
+    fn date_jump(&mut self) -> Task<Msg> {
+        let Some(day) = self.date_target else {
+            return Task::none();
+        };
+        if let Some(first) = self
+            .entries
+            .iter()
+            .position(|entry| days::day_start(entry.last_copied) == day)
+        {
+            self.selected = Some(first);
+            self.date_target = None;
+            return Task::batch([self.reveal(), self.detail_task()]);
+        }
+        if self.older && !self.loading {
+            return self.load(true);
+        }
+        self.date_target = None;
+        Task::none()
+    }
+
     #[cfg(test)]
     fn can_copy_for_paste(&self, id: u64) -> bool {
         self.can_copy_to(id, &self.target)
@@ -1414,11 +1444,19 @@ impl Clip {
                             page.append(&mut self.entries);
                             self.entries = page;
                             self.selected = self.selected.map(|i| i + n);
+                            if self.date_target.is_some() {
+                                let jump = self.date_jump();
+                                return Task::batch([thumbs, jump]);
+                            }
                             return thumbs;
                         } else {
                             self.entries = page;
                             self.selected = self.entries.len().checked_sub(1);
                             self.whole.clear();
+                            if self.date_target.is_some() {
+                                let jump = self.date_jump();
+                                return Task::batch([thumbs, jump]);
+                            }
                             return Task::batch([
                                 thumbs,
                                 operation::scroll_to(
@@ -1434,6 +1472,22 @@ impl Clip {
                     }
                     Err(why) => self.error = Some(why),
                 }
+            }
+            Msg::GoToDate(day) => {
+                self.date_target = Some(day);
+                if self.filtered() {
+                    self.words.clear();
+                    self.re = None;
+                    self.kinds = [false; 3];
+                    self.dates.when = When::All;
+                    self.builder_open = false;
+                    self.dates_open = false;
+                    self.gen += 1;
+                    self.live = None;
+                    self.loading = false;
+                    return self.load(false);
+                }
+                return self.date_jump();
             }
             Msg::Scrolled(v) => {
                 self.view = (v.absolute_offset().y, v.bounds().height);
@@ -1753,8 +1807,20 @@ impl Clip {
                     Err(why) => self.error = Some(why),
                 }
             }
+            Msg::AddSecretAsk => {
+                if self.secrets {
+                    self.clear_secret_editor();
+                    self.adding_secret = true;
+                    self.moving = None;
+                    self.transferring_secret = None;
+                    self.copying_secret = None;
+                    self.copying = None;
+                    self.deleting = None;
+                }
+            }
             Msg::EditSecret(id) => {
                 if self.secrets {
+                    self.adding_secret = false;
                     if let Some(entry) = self.entry(id) {
                         self.edited_label = entry
                             .preview
@@ -1773,6 +1839,16 @@ impl Clip {
             }
             Msg::EditedLabel(value) => self.edited_label = value,
             Msg::EditedPassword(value) => self.edited_password = value,
+            Msg::SaveNewSecret => {
+                if !self.secrets || !self.adding_secret || self.edited_password.is_empty() {
+                    return Task::none();
+                }
+                let history = self.history.clone();
+                let request =
+                    clipd::add_secret_request(&history, &self.edited_label, &self.edited_password);
+                self.clear_secret_editor();
+                return self.ok(request, move |r| Msg::SavedSecret(history.clone(), r));
+            }
             Msg::SaveSecret(id) => {
                 if !self.secrets || self.editing_secret != Some(id) {
                     return Task::none();
@@ -2221,6 +2297,7 @@ impl Clip {
                     || self.secreting.is_some()
                     || self.copying.is_some()
                     || self.copying_secret.is_some()
+                    || self.adding_secret
                     || self.editing_secret.is_some()
                     || self.transferring_secret.is_some()
                 {
@@ -2247,7 +2324,7 @@ impl Clip {
             _ if self.builder_open => {}
             // Editing fields own Enter and the arrows; never turn them into
             // an implicit paste or a different selected password.
-            _ if self.editing_secret.is_some() => {}
+            _ if self.adding_secret || self.editing_secret.is_some() => {}
             Press::Up | Press::Down => {
                 if self.entries.is_empty() {
                     return Task::none();
@@ -2307,7 +2384,7 @@ impl Clip {
                     container(text("")).width(Length::Fill),
                     button(text("✕").size(16))
                         .padding([4, 10])
-                        .style(button::secondary)
+                        .style(crate::appearance::secondary_button)
                         .on_press(Msg::Close),
                 ]
                 .spacing(5)
@@ -2325,7 +2402,7 @@ impl Clip {
                         .style(if *name == self.history {
                             crate::appearance::primary_button
                         } else {
-                            button::secondary
+                            crate::appearance::secondary_button
                         })
                         .on_press(Msg::Switch(name.clone())),
                 );
@@ -2335,7 +2412,7 @@ impl Clip {
         let mut shelves = row![
             button(text("История").size(13))
                 .style(if self.favorites || self.secrets {
-                    button::secondary
+                    crate::appearance::secondary_button
                 } else {
                     crate::appearance::primary_button
                 })
@@ -2344,14 +2421,14 @@ impl Clip {
                 .style(if self.favorites {
                     crate::appearance::primary_button
                 } else {
-                    button::secondary
+                    crate::appearance::secondary_button
                 })
                 .on_press(Msg::Shelf(true)),
             button(text("Пароли").size(13))
                 .style(if self.secrets {
                     crate::appearance::primary_button
                 } else {
-                    button::secondary
+                    crate::appearance::secondary_button
                 })
                 .on_press(Msg::Secrets),
             container(text("")).width(Length::Fill),
@@ -2362,7 +2439,7 @@ impl Clip {
             shelves = shelves.push(
                 button(text("✕").size(16))
                     .padding([4, 10])
-                    .style(button::secondary)
+                    .style(crate::appearance::secondary_button)
                     .on_press(Msg::Close),
             );
         }
@@ -2384,6 +2461,43 @@ impl Clip {
             );
         }
         if self.secrets {
+            if self.adding_secret {
+                page = page.push(
+                    container(column![
+                        text("Новый пароль в зашифрованном хранилище этого буфера").size(14),
+                        text_input(
+                            "Метка, например «Почта» (не сам пароль)",
+                            &self.edited_label
+                        )
+                        .on_input(Msg::EditedLabel)
+                        .size(13),
+                        text_input("Пароль", &self.edited_password)
+                            .secure(true)
+                            .on_input(Msg::EditedPassword)
+                            .size(13),
+                        row![
+                            button(text("Добавить пароль").size(13))
+                                .style(crate::appearance::primary_button)
+                                .on_press_maybe(
+                                    (!self.edited_password.is_empty())
+                                        .then_some(Msg::SaveNewSecret)
+                                ),
+                            button(text("Отмена").size(13))
+                                .style(crate::appearance::secondary_button)
+                                .on_press(Msg::Cancel),
+                        ]
+                        .spacing(8),
+                    ])
+                    .padding(12)
+                    .style(|theme| card(theme, false, false)),
+                );
+            } else {
+                page = page.push(
+                    button(text("Добавить пароль").size(13))
+                        .style(crate::appearance::secondary_button)
+                        .on_press(Msg::AddSecretAsk),
+                );
+            }
             page = page.push(
                 row![
                     text("Копировать в:"),
@@ -2404,7 +2518,7 @@ impl Clip {
                         .style(danger)
                         .width(Length::Fill),
                     button(text("✕").size(12))
-                        .style(button::text)
+                        .style(crate::appearance::text_button)
                         .on_press(Msg::Dismiss),
                 ]
                 .align_y(Alignment::Center),
@@ -2414,7 +2528,7 @@ impl Clip {
                 row![
                     text(said.as_str()).size(14).width(Length::Fill),
                     button(text("✕").size(12))
-                        .style(button::text)
+                        .style(crate::appearance::text_button)
                         .on_press(Msg::Dismiss),
                 ]
                 .align_y(Alignment::Center),
@@ -2427,7 +2541,7 @@ impl Clip {
                     .style(if self.dates_open {
                         crate::appearance::primary_button
                     } else {
-                        button::secondary
+                        crate::appearance::secondary_button
                     })
                     .on_press(Msg::DatesOpen),
                 text_input("Поиск по истории — слова, через пробел", &self.words)
@@ -2440,7 +2554,7 @@ impl Clip {
                     .style(if self.builder_open {
                         crate::appearance::primary_button
                     } else {
-                        button::secondary
+                        crate::appearance::secondary_button
                     })
                     .on_press(Msg::BuilderOpen),
             ]
@@ -2533,7 +2647,7 @@ impl Clip {
         if self.type_active.is_some() {
             controls = controls.push(
                 button(text("Остановить ввод · Esc").size(13))
-                    .style(button::danger)
+                    .style(crate::appearance::danger_button)
                     .on_press(Msg::TypeCancel),
             );
         }
@@ -2576,7 +2690,7 @@ impl Clip {
                     .style(dim)
                     .width(Length::Fill),
                 button(text("Сбросить").size(13))
-                    .style(button::text)
+                    .style(crate::appearance::text_button)
                     .on_press(Msg::ClearAll),
             ]
             .align_y(Alignment::Center)
@@ -2716,9 +2830,13 @@ impl Clip {
                 day = Some(this);
                 feed = feed.push(
                     container(
-                        container(text(days::day_label(e.last_copied, self.now)).size(12))
-                            .padding([3, 12])
-                            .style(pill),
+                        container(
+                            button(text(days::day_label(e.last_copied, self.now)).size(12))
+                                .padding([3, 12])
+                                .style(crate::appearance::text_button)
+                                .on_press(Msg::GoToDate(this)),
+                        )
+                        .style(pill),
                     )
                     .center_x(Length::Fill),
                 );
@@ -2734,7 +2852,7 @@ impl Clip {
                 "Ничего не найдено"
             } else {
                 if self.secrets {
-                    "Паролей нет: отметьте текстовую запись в истории"
+                    "Паролей нет: добавьте новый или отметьте текстовую запись в истории"
                 } else if self.favorites {
                     "Избранное пусто: отметьте важную запись в истории"
                 } else {
@@ -2783,7 +2901,7 @@ impl Clip {
                                 .height(Length::Shrink)
                                 .content_fit(iced::ContentFit::None),
                         )
-                        .style(button::text)
+                        .style(crate::appearance::text_button)
                         .padding(0)
                         .on_press(Msg::Preview(e.id)),
                     );
@@ -2828,7 +2946,7 @@ impl Clip {
             container(text("")).width(Length::Fill),
             button(text("✕").size(16))
                 .padding([4, 10])
-                .style(button::secondary)
+                .style(crate::appearance::secondary_button)
                 .on_press(Msg::Close),
         ]
         .spacing(8)
@@ -2882,7 +3000,7 @@ impl Clip {
                 return column![
                     text(format!("Перенести пароль в буфер «{to}» и удалить отсюда? Доступ будет у приложений этого буфера после вашей вставки. Совпадающие записи его истории и избранного будут скрыты.")).size(13),
                     row![
-                        button(text("Перенести пароль").size(13)).style(button::danger)
+                        button(text("Перенести пароль").size(13)).style(crate::appearance::danger_button)
                             .on_press(Msg::TransferSecretYes(e.id)),
                         button(text("Отмена").size(13)).on_press(Msg::Cancel),
                     ].spacing(8),
@@ -2899,7 +3017,7 @@ impl Clip {
                     row![
                         pick_list(self.targets.as_slice(), Some(target), Msg::LocalTarget),
                         button(text("Копировать пароль").size(13))
-                            .style(button::danger)
+                            .style(crate::appearance::danger_button)
                             .on_press_maybe(
                                 self.target_is_available(target)
                                     .then_some(Msg::CopySecretYes(e.id)),
@@ -2924,7 +3042,7 @@ impl Clip {
                 .size(13),
                 row![
                     button(text("Сохранить как пароль").size(13))
-                        .style(button::danger)
+                        .style(crate::appearance::danger_button)
                         .on_press(Msg::SecretYes(e.id)),
                     button(text("Отмена").size(13)).on_press(Msg::Cancel),
                 ]
@@ -2951,10 +3069,10 @@ impl Clip {
                     })
                     .size(13)
                 )
-                .style(button::danger)
+                .style(crate::appearance::danger_button)
                 .on_press(Msg::DeleteYes(e.id)),
                 button(text("Отмена").size(13))
-                    .style(button::secondary)
+                    .style(crate::appearance::secondary_button)
                     .on_press(Msg::Cancel),
             ]
             .spacing(8)
@@ -2999,7 +3117,7 @@ impl Clip {
                         for n in names {
                             line = line.push(
                                 button(text(n.as_str()).size(13))
-                                    .style(button::secondary)
+                                    .style(crate::appearance::secondary_button)
                                     .on_press(if self.secrets {
                                         Msg::TransferSecret(e.id, n.clone())
                                     } else {
@@ -3011,7 +3129,7 @@ impl Clip {
                 }
                 line = line.push(
                     button(text("Отмена").size(13))
-                        .style(button::text)
+                        .style(crate::appearance::text_button)
                         .on_press(Msg::Cancel),
                 );
                 return line.wrap().into();
@@ -3038,20 +3156,20 @@ impl Clip {
         if self.secrets {
             line = line.push(
                 button(text("Скопировать пароль в выбранный буфер…").size(13))
-                    .style(button::secondary)
+                    .style(crate::appearance::secondary_button)
                     .on_press_maybe((!self.type_busy).then_some(Msg::CopySecretAsk(e.id))),
             );
         }
         if !self.favorites && !self.secrets {
             line = line.push(
                 button(text("☆ В избранное").size(13))
-                    .style(button::secondary)
+                    .style(crate::appearance::secondary_button)
                     .on_press(Msg::Favorite(e.id)),
             );
             if e.text_type().is_some() {
                 line = line.push(
                     button(text("🔒 В пароли…").size(13))
-                        .style(button::secondary)
+                        .style(crate::appearance::secondary_button)
                         .on_press(Msg::SecretAsk(e.id)),
                 );
             }
@@ -3059,14 +3177,14 @@ impl Clip {
         if self.secrets {
             line = line.push(
                 button(text("Изменить…").size(13))
-                    .style(button::secondary)
+                    .style(crate::appearance::secondary_button)
                     .on_press(Msg::EditSecret(e.id)),
             );
         }
         if !self.secrets {
             line = line.push(
                 button(text("Копировать в…").size(13))
-                    .style(button::secondary)
+                    .style(crate::appearance::secondary_button)
                     .on_press(Msg::CopyToAsk(e.id)),
             );
         }
@@ -3079,7 +3197,7 @@ impl Clip {
                 })
                 .size(13),
             )
-            .style(button::secondary)
+            .style(crate::appearance::secondary_button)
             .on_press(Msg::MoveAsk(e.id)),
         );
         line.push(
@@ -3091,7 +3209,7 @@ impl Clip {
                 })
                 .size(13),
             )
-            .style(button::secondary)
+            .style(crate::appearance::secondary_button)
             .on_press(Msg::DeleteAsk(e.id)),
         )
         .wrap()
@@ -3105,7 +3223,7 @@ impl Clip {
                 .style(if on {
                     crate::appearance::primary_button
                 } else {
-                    button::secondary
+                    crate::appearance::secondary_button
                 })
                 .on_press(msg)
         };
@@ -3200,7 +3318,7 @@ impl Clip {
         let mut page = column![row![
             text("Конструктор шаблона").size(18).width(Length::Fill),
             button(text("Закрыть  Esc").size(13))
-                .style(button::secondary)
+                .style(crate::appearance::secondary_button)
                 .on_press(Msg::BuilderOpen),
         ]
         .align_y(Alignment::Center)]
@@ -3214,7 +3332,7 @@ impl Clip {
                 chips = chips.push(
                     button(text(format!("+ {}", tag.name())).size(13))
                         .padding([5, 10])
-                        .style(button::secondary)
+                        .style(crate::appearance::secondary_button)
                         .on_press(Msg::Add(tag)),
                 );
             }
@@ -3356,7 +3474,7 @@ impl Clip {
             buttons = buttons.push(
                 button(text("Искать без шаблона").size(14))
                     .padding([6, 14])
-                    .style(button::secondary)
+                    .style(crate::appearance::secondary_button)
                     .on_press(Msg::Unapply),
             );
         }
@@ -3372,7 +3490,7 @@ impl Clip {
         let icon = |t: &'static str, msg: Msg| {
             button(text(t).size(12))
                 .padding([2, 8])
-                .style(button::secondary)
+                .style(crate::appearance::secondary_button)
                 .on_press(msg)
         };
         let mut card_body = column![row![
@@ -4166,6 +4284,26 @@ mod tests {
     }
 
     #[test]
+    fn a_new_password_goes_to_the_secret_shelf_without_loading_plaintext() {
+        let mut c = clip();
+        let _ = c.update(Msg::Secrets);
+        let _ = c.update(Msg::AddSecretAsk);
+        assert!(c.adding_secret && c.live_paused());
+        let _ = c.update(Msg::EditedLabel("Mail".into()));
+        let _ = c.update(Msg::EditedPassword("new\npassword".into()));
+        let _ = c.update(Msg::SaveNewSecret);
+        assert!(!c.adding_secret && c.edited_password.is_empty());
+        assert_eq!(
+            clipd::add_secret_request("main", "Mail", "new\npassword"),
+            "secret-add\tmain\tMail\tnew%0Apassword"
+        );
+        let _ = c.update(Msg::AddSecretAsk);
+        let _ = c.update(Msg::EditedPassword("discard me".into()));
+        let _ = c.update(Msg::Cancel);
+        assert!(!c.adding_secret && c.edited_password.is_empty());
+    }
+
+    #[test]
     fn secret_transfer_requires_destination_and_separate_confirmation() {
         let mut c = clip();
         let _ = c.update(Msg::Secrets);
@@ -4298,6 +4436,32 @@ mod tests {
             result: Err("нет".to_owned()),
         });
         assert_eq!(c.error.as_deref(), Some("нет"));
+    }
+
+    #[test]
+    fn a_date_label_jumps_to_the_first_copy_of_that_day() {
+        let old = days::at(2026, 11, 4, 8, 0);
+        let new = days::at(2026, 11, 5, 8, 0);
+        let mut c = clip();
+        c.entries = vec![entry(1, old), entry(2, old), entry(3, new)];
+        let _ = c.update(Msg::GoToDate(days::day_start(old)));
+        assert_eq!(c.selected, Some(0));
+        assert_eq!(c.date_target, None);
+
+        let mut older = clip();
+        older.entries = vec![entry(3, new)];
+        older.older = true;
+        let _ = older.update(Msg::GoToDate(days::day_start(old)));
+        assert!(older.loading);
+        assert_eq!(older.date_target, Some(days::day_start(old)));
+
+        let mut filtered = clip();
+        filtered.words = "known clip".into();
+        filtered.entries = vec![entry(3, new)];
+        let _ = filtered.update(Msg::GoToDate(days::day_start(old)));
+        assert!(filtered.words.is_empty());
+        assert!(filtered.loading);
+        assert_eq!(filtered.date_target, Some(days::day_start(old)));
     }
 
     #[test]

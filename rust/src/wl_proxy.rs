@@ -7553,7 +7553,8 @@ mod tests {
             "{offsets:?}"
         );
         assert_eq!(*commits.last().unwrap(), root, "the program's is the last");
-        // Their own scale: 1.5, drawn again at 12 × 12 and shown at once.
+        // Their own scale: 1.5, drawn again at 12 × 12, still synchronized
+        // with the root rather than shown in a transaction of their own.
         let fraction = all(&got, "wp_fractional_scale_manager_v1", 1)
             .into_iter()
             .find(|m| m.args[1] == corners[0].1)
@@ -7564,30 +7565,24 @@ mod tests {
             a.extend_from_slice(&180u32.to_ne_bytes())
         });
         compositor.write_all(&out).unwrap();
-        let last = corners[3].0;
+        let pools = std::cell::Cell::new(0);
         let got = log_until(&log, |m| {
-            m.iface == "wl_subsurface" && m.opcode == 4 && m.object == last
+            if m.iface == "wl_shm_pool" && m.opcode == 0 && m.args[2..] == [12, 12, 48, 0] {
+                pools.set(pools.get() + 1);
+            }
+            pools.get() == 4
         });
         let redrawn: Vec<Vec<u32>> = all(&got, "wl_shm_pool", 0)
             .iter()
             .map(|m| m.args[2..].to_vec())
             .collect();
         assert_eq!(redrawn, vec![vec![12, 12, 48, 0]; 4]);
-        for &(sub, surface) in &corners {
-            let order: Vec<(String, u32)> = got
-                .iter()
-                .filter(|m| m.object == sub || m.object == surface)
-                .map(|m| (m.iface.clone(), m.opcode))
-                .collect();
-            let at = |what: (&str, u32)| order.iter().rposition(|o| (o.0.as_str(), o.1) == what);
-            let (desync, commit, sync) = (
-                at(("wl_subsurface", 5)),
-                at(("wl_surface", 6)),
-                at(("wl_subsurface", 4)),
-            );
+        for &(sub, _) in &corners {
             assert!(
-                desync.is_some() && desync < commit && commit < sync,
-                "not shown at once: {order:?}"
+                !got.iter().any(|m| {
+                    m.object == sub && m.iface == "wl_subsurface" && matches!(m.opcode, 4 | 5)
+                }),
+                "a corner changed its synchronization mode"
             );
         }
         drop(client);

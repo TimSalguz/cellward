@@ -376,6 +376,38 @@ impl Store {
         Ok(())
     }
 
+    fn add_secret(&mut self, name: &str, label: &str, text: &str) -> Result<u64, String> {
+        if name.starts_with('@') {
+            return Err("нужно имя буфера, не полки".into());
+        }
+        let name = self.canonical_name(name);
+        let preview = secret_preview(label)?;
+        let text = clipstore::protocol::decode(text).ok_or("текст пароля не читается")?;
+        if text.is_empty() {
+            return Err("новый пароль пуст".into());
+        }
+        if text.len() > 32 * 1024 {
+            return Err("новый пароль длиннее 32 КиБ".into());
+        }
+        let content = Content {
+            mime: "text/plain;charset=utf-8".into(),
+            data: text.into_bytes(),
+        };
+        let added = self
+            .history(&format!("@secrets:{name}"))?
+            .append(NewEntry {
+                copied_at: now_ms(),
+                contents: vec![content.clone()],
+                preview: Some(preview),
+            })
+            .map_err(|e| e.to_string())?;
+        self.history(&format!("@secrets:{name}"))?
+            .sync()
+            .map_err(|e| e.to_string())?;
+        self.clean_password_copies(&name, &content)?;
+        Ok(added.id())
+    }
+
     fn edit_secret(&mut self, name: &str, id: u64, label: &str, text: &str) -> Result<u64, String> {
         if name.starts_with('@') {
             return Err("нужно имя буфера, не полки".into());
@@ -595,6 +627,10 @@ impl Store {
                     Err(e) => error(&e),
                 }
             }
+            ["secret-add", name, label, text] => match self.add_secret(name, label, text) {
+                Ok(id) => Reply::Text(format!("ok\t{id}\n")),
+                Err(e) => error(&e),
+            },
             ["secret", name, id, label] => {
                 let Ok(id) = id.parse::<u64>() else {
                     return error(&"не номер");
@@ -1711,6 +1747,20 @@ mod tests {
         let entry = store.entry("@secrets:other", moved).unwrap();
         assert_eq!(entry.preview, "Пароль: Mail");
         assert_eq!(entry.contents[0].data, b"second\r\nvalue");
+        let plain = store
+            .history("other")
+            .unwrap()
+            .append(text("third\nvalue", "text/plain"))
+            .unwrap()
+            .id();
+        let added = ok(store.answer("secret-add\tother\tBank\tthird%0Avalue"));
+        assert!(store.entry("other", plain).is_err());
+        let added_entry = store.entry("@secrets:other", added).unwrap();
+        assert_eq!(added_entry.preview, "Пароль: Bank");
+        assert_eq!(added_entry.contents[0].data, b"third\nvalue");
+        assert!(
+            matches!(store.answer("secret-add\tother\tEmpty\t"), Reply::Text(ref s) if s.starts_with("error\t"))
+        );
         drop(store);
         let key = Key::load_or_create(&dir.join("key")).unwrap();
         let mut store = Store {

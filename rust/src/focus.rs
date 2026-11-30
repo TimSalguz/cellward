@@ -1710,7 +1710,14 @@ pub fn others_in(state: &Path, container: &str, program: Option<&str>) -> Vec<St
         registry::alive(&running, pid)
     })
     .into_iter()
-    .filter(|(p, r)| Some(p.as_str()) != program && r.selector == container)
+    .filter(|(p, r)| {
+        Some(p.as_str()) != program
+            && if container == crate::container::MAIN_RECORD {
+                r.selector.is_empty() || r.selector == crate::container::MAIN_RECORD
+            } else {
+                r.selector == container
+            }
+    })
     .map(|(p, _)| shown(&label(state, &p)))
     .collect();
     out.sort();
@@ -1719,22 +1726,24 @@ pub fn others_in(state: &Path, container: &str, program: Option<&str>) -> Vec<St
 }
 
 /// The container whose network the frame's ⇄ can switch live for this
-/// launch: a named container's own, whose instance runs now and whose keeper
-/// permits a live switch — its id is the container's name. `None` for the main
-/// home's, a throwaway's, an instance of one network (`<c>:<net>`, which never
-/// switches), anything not in an instance, and an instance that must restart.
+/// launch: a named container's own, or the built-in real home's current
+/// `main:<network>`, whose keeper permits a live switch. `None` for another
+/// per-network instance, a throwaway, anything not in an instance, and an
+/// instance that must restart.
 pub fn switchable(
     launch: Option<&Launch>,
     running: &[crate::instance::Running],
 ) -> Option<(String, String)> {
-    let name = launch?
-        .selector
-        .as_deref()
-        .filter(|s| crate::container::valid_name(s))?;
+    let name = match launch?.selector.as_deref() {
+        None => return None,
+        Some("") => crate::container::MAIN_RECORD,
+        Some(selector) if crate::container::valid_name(selector) => selector,
+        Some(_) => return None,
+    };
     running
         .iter()
         .find(|i| {
-            i.id == name
+            (i.id == name || (name == crate::container::MAIN_RECORD && i.id.starts_with("main:")))
                 && crate::epoch::read_live(&i.dir).is_some_and(|live| live.reason().is_none())
         })
         .map(|i| (name.to_owned(), i.network.clone()))
@@ -1819,6 +1828,9 @@ fn switch_network(tools: &Tools, label: &str, launch: Option<&Launch>) -> Option
         "Сейчас {}. Программы контейнера останутся работать, их соединения разорвутся.",
         in_net(&current)
     )];
+    if container == crate::container::MAIN_RECORD {
+        notes.push("Смена затронет все программы настоящего дома в этом общем экземпляре.".into());
+    }
     notes.extend(along.clone());
     let choose = crate::window::Menu {
         title: format!("Сеть контейнера «{container}»"),
@@ -1842,6 +1854,9 @@ fn switch_network(tools: &Tools, label: &str, launch: Option<&Launch>) -> Option
     };
     let warning = crate::switch::warning(&container, &current, to);
     let mut notes = vec![warning.clone()];
+    if container == crate::container::MAIN_RECORD {
+        notes.push("Смена затронет все программы настоящего дома в этом общем экземпляре.".into());
+    }
     notes.extend(along);
     let how = crate::window::Menu {
         title: format!("Сеть контейнера «{container}»"),
@@ -2549,10 +2564,9 @@ mod tests {
         }
     }
 
-    /// The frame's ⇄ (stage 5): switched live only for a named container
-    /// whose own instance runs — by the instance's id, the container's name
-    /// —, to `offline`, `host` or a published zone, never `unconfined` nor
-    /// the network it is in.
+    /// The frame's ⇄ (stage 5): switched live for a named container or the
+    /// built-in real home when the running keeper permits it, to `offline`,
+    /// `host` or a published zone, never `unconfined` nor the current network.
     #[test]
     fn the_network_button_switches_a_named_containers_instance() {
         let live_dir = std::env::temp_dir().join(format!("vz-switchable-{}", std::process::id()));
@@ -2570,10 +2584,24 @@ mod tests {
             selector: selector.map(str::to_owned),
             program: Some("tg".to_owned()),
         };
-        let up = [running("work", "nl"), running("chat:nl", "nl")];
+        let up = [
+            running("work", "nl"),
+            running("chat:nl", "nl"),
+            running("main:host", "host"),
+        ];
         assert_eq!(
             switchable(Some(&launch(Some("work"))), &up),
             Some(("work".to_owned(), "nl".to_owned()))
+        );
+        assert_eq!(
+            switchable(Some(&launch(Some(""))), &up),
+            Some(("main".to_owned(), "host".to_owned()))
+        );
+        let moved = [running("main:host", "offline")];
+        assert_eq!(
+            switchable(Some(&launch(Some(""))), &moved),
+            Some(("main".to_owned(), "offline".to_owned())),
+            "the instance's id does not change with its network"
         );
         // Its instance not running, or its keeper refusing live switching:
         // nothing to switch live.
@@ -2583,9 +2611,9 @@ mod tests {
             ..running("work", "nl")
         }];
         assert_eq!(switchable(Some(&launch(Some("work"))), &previous), None);
-        // The main home, a throwaway, an instance of one network, a launch
-        // not known: the restart, as before.
-        for selector in [Some(""), Some("__fs__"), Some("chat"), None] {
+        // A throwaway, another per-network instance and an unknown launch:
+        // the restart, as before.
+        for selector in [Some("__fs__"), Some("chat"), None] {
             assert_eq!(
                 switchable(Some(&launch(selector)), &up),
                 None,

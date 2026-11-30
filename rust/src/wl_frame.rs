@@ -2392,8 +2392,8 @@ enum Round {
 /// a buffer of the region of the title's memfd that holds the four at the
 /// scale — the title's colour where the window's corner is cut off, clear
 /// inside the quarter circle —, the viewport giving it its logical size.
-/// Synchronized, like the strips: their place and size go with the
-/// program's commit; a new scale shows at once (desync, commit, sync).
+/// Synchronized, like the strips: their place, size and a new scale are
+/// applied by the program's commit, never as a separate visual transaction.
 struct CornerParts {
     round: Round,
     outer: Option<Outer>,
@@ -2519,23 +2519,15 @@ impl CornerParts {
         }
     }
 
-    /// Drawn anew at `scale` when they are laid. Whether they were.
-    fn rescale(&mut self, scale: u32) -> bool {
+    /// Drawn anew at `scale` when they are laid; the synchronized commit is
+    /// applied with the root's next commit.
+    fn rescale(&mut self, scale: u32) {
         if self.scale == scale && (!self.laid || !self.current.is_empty()) {
-            return false;
+            return;
         }
         self.scale = scale;
-        self.laid && self.draw()
-    }
-
-    /// Show what is pending of them now, as `TitleParts::apply_now` the
-    /// title: each desynchronized for its own commit, and synchronized
-    /// again at once.
-    fn apply_now(&self) {
-        for piece in &self.pieces {
-            piece.sub.send_set_desync();
-            piece.surface.send_commit();
-            piece.sub.send_set_sync();
+        if self.laid {
+            self.draw();
         }
     }
 
@@ -3206,9 +3198,9 @@ impl Window {
         t.surface.send_commit();
     }
 
-    /// The compositor prefers `scale` (120ths) for the title's text: it,
-    /// the buttons beside it and the round corners are drawn at it, and
-    /// shown now.
+    /// The compositor prefers `scale` (120ths) for the title's text: it and
+    /// the buttons beside it are shown now; the round corners stay synchronized
+    /// with the root's next commit.
     fn rescale(&mut self, scale: u32) {
         let scale = crate::wl_title::clamp_scale(scale);
         if let Some(t) = &mut self.title {
@@ -3231,9 +3223,7 @@ impl Window {
             }
         }
         for corners in [&mut self.corners, &mut self.outer].into_iter().flatten() {
-            if corners.rescale(scale) {
-                corners.apply_now();
-            }
+            corners.rescale(scale);
         }
     }
 

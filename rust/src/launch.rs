@@ -838,7 +838,7 @@ pub fn run(tools: &Tools, argv: &[OsString]) -> u8 {
     // --- 1a. ONE IDENTITY, ONE NETWORK ---
     // Before anything is created: a container bound to a network runs in that
     // network only, and a container never runs in two networks at once
-    // (`docs/CONTAINERS.md` I1, I2). The picker does not offer anything else;
+    // (`docs/CONTAINERS.md` I1, I2). The picker confirms a deliberate rebind;
     // this is where a command line, a stale shortcut or a script is stopped.
     if let Some(why) = identity_refusal(tools, &selection, &zone_name) {
         refuse(tools, &why);
@@ -1176,6 +1176,7 @@ pub fn run(tools: &Tools, argv: &[OsString]) -> u8 {
             return 1;
         }
     };
+    let privacy = launch_privacy(tools, &selection);
     if selection.sandbox != Sandbox::None {
         // The permissions belong to the launcher's id when there is one: the
         // shortcut says "discord" while the binary is called "Discord", and two
@@ -1263,6 +1264,16 @@ pub fn run(tools: &Tools, argv: &[OsString]) -> u8 {
         if let Some(zone) = launch_timezone(tools, &selection, &zone) {
             wrapped.push("--timezone".into());
             wrapped.push(zone);
+        }
+        if let Some(hostname) = &privacy.0 {
+            wrapped.push("--hostname".into());
+            wrapped.push(hostname.clone());
+        }
+        if privacy.1 {
+            wrapped.extend(["--mask-host-config".into(), "on".into()]);
+        }
+        if privacy.2 {
+            wrapped.extend(["--hide-cellward".into(), "on".into()]);
         }
         // In its container's instance, the container's /tmp — shared by its
         // launches, so that a single-instance program started again finds
@@ -1758,6 +1769,9 @@ pub fn run(tools: &Tools, argv: &[OsString]) -> u8 {
             storage: storage_dir.as_deref(),
             net_denied,
             timezone: launch_timezone(tools, &selection, &zone),
+            hostname: privacy.0,
+            mask_host_config: privacy.1,
+            hide_cellward: privacy.2,
         },
         cmd,
     );
@@ -1919,6 +1933,9 @@ pub struct Entry<'a> {
     pub net_denied: bool,
     /// The container's IANA timezone; `None` inherits the host's.
     pub timezone: Option<OsString>,
+    pub hostname: Option<OsString>,
+    pub mask_host_config: bool,
+    pub hide_cellward: bool,
 }
 
 /// The command line `run` finally `exec`s: the namespaces, the container, then
@@ -2010,6 +2027,16 @@ pub fn entry_argv(entry: &Entry<'_>, cmd: Vec<OsString>) -> Vec<OsString> {
         if let Some(zone) = &entry.timezone {
             exec.push("--timezone".into());
             exec.push(zone.clone());
+        }
+        if let Some(hostname) = &entry.hostname {
+            exec.push("--hostname".into());
+            exec.push(hostname.clone());
+        }
+        if entry.mask_host_config {
+            exec.push("--mask-host-config".into());
+        }
+        if entry.hide_cellward {
+            exec.push("--hide-cellward".into());
         }
         exec.push("--cwd".into());
         exec.push(entry.cwd.into());
@@ -2582,6 +2609,18 @@ fn shared_host_clipboard(tools: &Tools, selection: &Selection) -> bool {
         && clip_history_name(selection).is_some_and(|history| {
             crate::clipboard_scope::canonical_history(&history) == crate::clipboard_scope::HOST
         })
+}
+
+fn launch_privacy(tools: &Tools, selection: &Selection) -> (Option<OsString>, bool, bool) {
+    let name = record_name(selection);
+    let Some(name) = name else {
+        return (None, false, false);
+    };
+    (
+        crate::container::hostname_for(&tools.config, &name),
+        crate::container::privacy_flag_for(&tools.config, &name, "mask_host_config"),
+        crate::container::privacy_flag_for(&tools.config, &name, "hide_cellward"),
+    )
 }
 
 /// One launch, one container (`docs/PERMISSIONS.md` §11.7): the name —
@@ -4807,6 +4846,9 @@ mod tests {
             devices: &[],
             net_denied: false,
             timezone: None,
+            hostname: None,
+            mask_host_config: false,
+            hide_cellward: false,
         }
     }
 

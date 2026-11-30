@@ -276,6 +276,9 @@ pub struct Args {
     pub zone: Option<String>,
     /// `--timezone <IANA>`: the container's timezone; `system` inherits.
     pub timezone: Option<OsString>,
+    pub hostname: Option<OsString>,
+    pub mask_host_config: bool,
+    pub hide_cellward: bool,
     /// `--share-tmp on`: the launch runs in its container's instance, whose
     /// `/tmp` is the container's own — the sandbox takes it instead of a
     /// tmpfs of its own ([`Layout::share_tmp`]).
@@ -353,6 +356,9 @@ impl Args {
         let mut devices = Vec::new();
         let mut zone: Option<String> = None;
         let mut timezone: Option<OsString> = None;
+        let mut hostname: Option<OsString> = None;
+        let mut mask_host_config = false;
+        let mut hide_cellward = false;
         let mut app_id: Option<OsString> = None;
         let mut rest = argv[..split].iter();
         while let Some(arg) = rest.next() {
@@ -369,6 +375,9 @@ impl Args {
                 .ok_or_else(|| ArgError::MissingValue(flag.clone()))?;
             match flag.as_str() {
                 "--timezone" => timezone = Some(value.clone()),
+                "--hostname" => hostname = Some(value.clone()).filter(|v| !v.is_empty()),
+                "--mask-host-config" => mask_host_config = value == "on",
+                "--hide-cellward" => hide_cellward = value == "on",
                 "--bwrap" => tools.bwrap = PathBuf::from(value),
                 "--dbus-proxy" => tools.dbus_proxy = PathBuf::from(value),
                 "--kdialog" => tools.kdialog = PathBuf::from(value),
@@ -440,6 +449,9 @@ impl Args {
             devices,
             zone,
             timezone,
+            hostname,
+            mask_host_config,
+            hide_cellward,
             tools,
             cmd,
         })
@@ -637,6 +649,14 @@ pub struct Layout {
     pub timezone: Option<OsString>,
     /// The selected name rendered for `/etc/timezone`.
     pub timezone_file: Option<PathBuf>,
+    /// A hostname of the sandbox's own UTS namespace, if asked for.
+    pub hostname: Option<OsString>,
+    /// The same name rendered for `/etc/hostname`.
+    pub hostname_file: Option<PathBuf>,
+    /// Mask the host's private/system configuration instead of exposing it.
+    pub mask_host_config: bool,
+    /// Remove Cellward's own environment markers and configuration.
+    pub hide_cellward: bool,
     /// `/dev/dri` and the `/dev/nvidia*` nodes that exist.
     pub dev_nodes: Vec<PathBuf>,
     /// The compositor's socket — already the restricted one built by
@@ -794,7 +814,8 @@ pub fn bwrap_args(layout: &Layout, cmd: &[OsString]) -> Vec<OsString> {
     bind_same(&mut a, "--ro-bind-try", Path::new("/run/current-system"));
     bind_same(&mut a, "--ro-bind-try", Path::new("/run/opengl-driver"));
     bind_same(&mut a, "--ro-bind-try", Path::new("/run/opengl-driver-32"));
-    if layout.timezone.is_some() {
+    let mask_host = layout.mask_host_config || layout.hide_cellward;
+    if layout.timezone.is_some() || layout.hostname_file.is_some() || mask_host {
         push(&mut a, "--tmpfs");
         push(&mut a, "/etc");
         let mut entries: Vec<PathBuf> = fs::read_dir("/etc")
@@ -803,10 +824,16 @@ pub fn bwrap_args(layout: &Layout, cmd: &[OsString]) -> Vec<OsString> {
             .flatten()
             .map(|entry| entry.path())
             .filter(|path| {
-                !matches!(
-                    path.file_name().and_then(|name| name.to_str()),
-                    Some("localtime" | "timezone")
-                )
+                let name = path.file_name().and_then(|name| name.to_str());
+                !matches!(name, Some("localtime" | "timezone"))
+                    && !(layout.hostname_file.is_some() && name == Some("hostname"))
+                    && !(mask_host
+                        && matches!(
+                            name,
+                            Some("nixos" | "nixos-config" | "sops" | "ipsec.secrets")
+                        ))
+                    && !(layout.hide_cellward
+                        && matches!(name, Some("vpn-zones" | "nix-cm" | "stillconf")))
             })
             .collect();
         entries.sort();
@@ -834,6 +861,61 @@ pub fn bwrap_args(layout: &Layout, cmd: &[OsString]) -> Vec<OsString> {
             .as_deref()
             .unwrap_or_else(|| Path::new("/dev/null"));
         bind(&mut a, "--ro-bind-try", file, Path::new("/etc/timezone"));
+    }
+    if let Some(file) = &layout.hostname_file {
+        let name = Path::new("/etc/hostname");
+        bind(&mut a, "--ro-bind-try", file, name);
+        if let Ok(target) = name.canonicalize() {
+            if target != name {
+                bind(&mut a, "--ro-bind-try", file, &target);
+            }
+        }
+    }
+
+    if layout.mask_host_config || layout.hide_cellward {
+        for path in ["/etc/nixos", "/etc/nixos-config", "/etc/sops"] {
+            push(&mut a, "--tmpfs");
+            push(&mut a, path);
+        }
+        bind(
+            &mut a,
+            "--ro-bind-try",
+            Path::new("/dev/null"),
+            Path::new("/etc/ipsec.secrets"),
+        );
+    }
+    if layout.hide_cellward {
+        for path in ["/etc/vpn-zones", "/etc/nix-cm", "/etc/stillconf"] {
+            push(&mut a, "--tmpfs");
+            push(&mut a, path);
+        }
+    }
+    if mask_host {
+        let mut targets = Vec::new();
+        for path in [
+            "/etc/nixos",
+            "/etc/nixos-config",
+            "/etc/sops",
+            "/etc/ipsec.secrets",
+            "/etc/vpn-zones",
+            "/etc/nix-cm",
+            "/etc/stillconf",
+        ] {
+            let original = Path::new(path);
+            let Ok(target) = original.canonicalize() else {
+                continue;
+            };
+            if target == original || targets.contains(&target) {
+                continue;
+            }
+            targets.push(target.clone());
+            if target.is_dir() {
+                push(&mut a, "--tmpfs");
+                a.push(target.into_os_string());
+            } else if target.is_file() {
+                bind(&mut a, "--ro-bind-try", Path::new("/dev/null"), &target);
+            }
+        }
     }
     bind_same(&mut a, "--ro-bind-try", Path::new("/sys"));
     // The FILE behind /etc/resolv.conf, and never the directory it lives in:
@@ -978,6 +1060,28 @@ pub fn bwrap_args(layout: &Layout, cmd: &[OsString]) -> Vec<OsString> {
         push(&mut a, "TZ");
         a.push(zone.clone());
     }
+    if let Some(hostname) = &layout.hostname {
+        push(&mut a, "--setenv");
+        push(&mut a, "HOSTNAME");
+        a.push(hostname.clone());
+    }
+
+    if layout.hide_cellward {
+        for name in [
+            "FLATPAK_ID",
+            "VPN_ZONE_APPID",
+            "VPN_ZONE_COMPOSITOR",
+            "VPN_ZONE_CURRENT",
+            "VPN_ZONE_TOOLS",
+            "VPN_ZONE_EXPECT_NETNS",
+            "VPN_ZONE_EXPECT_PIDNS",
+            "VPN_ZONE_STATUS_FD",
+            "VPN_ZONE_CAMERA_FD",
+        ] {
+            push(&mut a, "--unsetenv");
+            push(&mut a, name);
+        }
+    }
 
     push(&mut a, "--seccomp");
     push(&mut a, &layout.seccomp_fd.to_string());
@@ -985,6 +1089,10 @@ pub fn bwrap_args(layout: &Layout, cmd: &[OsString]) -> Vec<OsString> {
     push(&mut a, "--unshare-pid");
     push(&mut a, "--unshare-ipc");
     push(&mut a, "--unshare-uts");
+    if let Some(hostname) = &layout.hostname {
+        push(&mut a, "--hostname");
+        a.push(hostname.clone());
+    }
     push(&mut a, "--unshare-cgroup-try");
     push(&mut a, "--die-with-parent");
     push(&mut a, "--");
@@ -1825,6 +1933,27 @@ pub fn run(args: Args) -> u8 {
             return EXIT_NOT_STARTED;
         }
     };
+    let hostname_file = args
+        .hostname
+        .as_ref()
+        .map(|hostname| {
+            let text = hostname.to_str().ok_or("hostname is not UTF-8")?;
+            if !crate::container::valid_hostname(text) {
+                return Err("invalid hostname".to_owned());
+            }
+            let path = cleanup.dir.join("hostname");
+            fs::write(&path, format!("{text}\n"))
+                .map_err(|e| format!("cannot write the container's hostname: {e}"))?;
+            Ok(path)
+        })
+        .transpose();
+    let hostname_file = match hostname_file {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!("fs-sandbox: {error}");
+            return EXIT_NOT_STARTED;
+        }
+    };
     let layout = Layout {
         app_id: args.app_id.clone(),
         home: home.clone(),
@@ -1842,6 +1971,10 @@ pub fn run(args: Args) -> u8 {
         resolv: resolv_file(),
         timezone: args.timezone.clone().filter(|zone| *zone != "system"),
         timezone_file,
+        hostname: args.hostname.clone(),
+        hostname_file,
+        mask_host_config: args.mask_host_config,
+        hide_cellward: args.hide_cellward,
         dev_nodes: {
             let mut nodes = dev_nodes(Path::new("/dev"));
             if args.camera {
@@ -2379,6 +2512,10 @@ mod tests {
             resolv: Some(PathBuf::from("/run/systemd/resolve/stub-resolv.conf")),
             timezone: None,
             timezone_file: None,
+            hostname: None,
+            hostname_file: None,
+            mask_host_config: false,
+            hide_cellward: false,
             dev_nodes: Vec::new(),
             wayland: None,
             pipewire: None,
@@ -2618,6 +2755,51 @@ mod tests {
         assert!(got
             .windows(2)
             .any(|words| words == ["TZ", "Europe/Kaliningrad"]));
+    }
+
+    #[test]
+    fn privacy_settings_mask_host_identity_and_cellward_markers() {
+        let l = Layout {
+            hostname: Some("private-box".into()),
+            hostname_file: Some(PathBuf::from("/tmp/cellward-test-hostname")),
+            mask_host_config: true,
+            hide_cellward: true,
+            ..layout()
+        };
+        let got = strs(&bwrap_args(&l, &argv(&["prog"])));
+        for needle in [
+            &["--hostname", "private-box"][..],
+            &[
+                "--ro-bind-try",
+                "/tmp/cellward-test-hostname",
+                "/etc/hostname",
+            ][..],
+            &["--setenv", "HOSTNAME", "private-box"][..],
+            &["--tmpfs", "/etc/nixos-config"][..],
+            &["--tmpfs", "/etc/sops"][..],
+            &["--ro-bind-try", "/dev/null", "/etc/ipsec.secrets"][..],
+            &["--tmpfs", "/etc/vpn-zones"][..],
+            &["--unsetenv", "VPN_ZONE_CURRENT"][..],
+            &["--unsetenv", "FLATPAK_ID"][..],
+        ] {
+            assert!(got.windows(needle.len()).any(|w| w == needle), "{needle:?}");
+        }
+        let original = Path::new("/etc/nixos-config");
+        if let Some(target) = original
+            .canonicalize()
+            .ok()
+            .filter(|target| target != original)
+        {
+            if target.is_dir() {
+                let target = target.to_string_lossy();
+                assert!(got.windows(2).any(|w| w == ["--tmpfs", target.as_ref()]));
+            } else if target.is_file() {
+                let target = target.to_string_lossy();
+                assert!(got
+                    .windows(3)
+                    .any(|w| w == ["--ro-bind-try", "/dev/null", target.as_ref()]));
+            }
+        }
     }
 
     /// In its container's instance the sandbox takes the container's /tmp —

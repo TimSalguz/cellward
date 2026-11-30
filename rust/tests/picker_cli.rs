@@ -1086,6 +1086,39 @@ fn a_container_bound_to_a_network_starts_there_without_a_question() {
 }
 
 #[test]
+fn an_asked_launch_can_rebind_an_idle_container_after_confirmation() {
+    let home = Home::new("rebound");
+    home.zone("nl");
+    home.zone("de");
+    home.profile("work");
+    home.write("config/containers/work/container.conf", "network = nl\n");
+    home.write("state/.pinnedprofile/firefox", "work");
+    let marker = home.path("window-second");
+    let log = home.path("window.in");
+    home.script(
+        "vpn-zone-window",
+        &format!(
+            "while IFS= read -r line; do printf '%s\\n' \"$line\" >> '{}'; done\n\
+             if [ -f '{}' ]; then printf 'action\\tchange\\n'; else : > '{}'; printf 'net\\tde\\ncontainer\\twork\\npin-net\\t0\\npin-container\\t1\\n'; fi",
+            log.display(),
+            marker.display(),
+            marker.display()
+        ),
+    );
+    let out = home.run(&pick("firefox"), &[("VPN_ZONE_ASK", "1")]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(
+        home.launched()[0],
+        ["run", "de", "--container", "work", "--", "firefox", "%u"]
+    );
+    let policy = home.read("config/containers/work/container.conf").unwrap();
+    assert!(policy.contains("network = de\n"), "{policy}");
+    assert!(!policy.contains("network = nl\n"), "{policy}");
+    let asked = home.read("window.in").unwrap();
+    assert!(asked.contains("Смена сети контейнера"), "{asked}");
+}
+
+#[test]
 fn the_old_shortcut_format_still_launches() {
     // Shortcuts and the picker are not updated atomically: during one rebuild
     // the new picker was handed shortcuts of the old shape and AyuGram stopped
